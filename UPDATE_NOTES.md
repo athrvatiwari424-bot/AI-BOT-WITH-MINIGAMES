@@ -1,4 +1,4 @@
-# Liebe Bot - Beta v1.031
+# Liebe Bot - Beta v1.032
 
 This update is based on the latest expanded-games v1.03 project.
 
@@ -34,11 +34,13 @@ This update is based on the latest expanded-games v1.03 project.
 
 ## Server templates
 - New `server_templates.py` extension.
+- `/template-create <name> [description]` creates a native, shareable Discord server template and returns its link (Discord limit: five active templates per server).
 - `/template-copy <source>` accepts a source server ID (Liebe must be in that server) or an official Discord template URL. `discordtemplates.me` pages are supported when they expose an official Discord template link.
 - Import requires administrator permission and confirmation.
 - The importer is create-only: it does not delete or overwrite existing target roles/channels.
 - It imports role names/colors/selected permissions and category/text/announcement/voice channel structure with role-based channel overwrites where available.
-- Administrator permission is stripped from imported roles.
+- Administrator and other high-impact administration/moderation permissions are stripped from imported roles by default.
+- Copying from another Liebe server now also requires the command user to be an Administrator in that source server.
 - Arbitrary website formats, message history, integrations, webhooks, emoji, member assignments, forum/stage channels and all other server data are not universally importable.
 
 ## Important logging limitations
@@ -51,3 +53,57 @@ This update is based on the latest expanded-games v1.03 project.
 - No new third-party dependencies were added.
 - `bot.py` now loads `logging_system`, `tickets`, and `server_templates`.
 - Keep the existing `DISCORD_TOKEN` and Gemini API environment variables private; no key changes are required.
+
+
+## Visibility and safety fixes (v1.032)
+- `/games` and `/moregames` menus are public and can be used by any member; each game session belongs to the member who starts it.
+- Member help now lists the game commands.
+- `/profile`, `/achievements`, and `/serverstats` now post publicly so all server members can view the results.
+- Private validation/error replies and private game interaction feedback remain ephemeral.
+- Template imports strip high-impact permissions from roles and channel overwrites, require source-server Administrator access for source-server copies, prevent rapid double-click imports, and skip same-named existing roles/channels/categories to avoid duplicates.
+- `/template-create` creates a shareable native Discord template. Slash-command sync now runs once per process instead of on every reconnect. Xenon template links are recognized and receive an explicit compatibility explanation rather than a misleading generic URL error; Xenon's documented public API is restricted to approved partners.
+
+# Liebe Bot V1.04
+
+## AI chat and latency
+- AI responds only when a member directly mentions Liebe or replies to one of Liebe’s messages. It does not auto-reply to ordinary channel messages or continue a timed conversation window.
+- Gemini now prefers `gemini-3.1-flash-lite`, rotates across configured API keys, and caps a turn at three bounded attempts with an 8-second request timeout per attempt instead of trying every model on every key sequentially.
+- This is a bounded fallback strategy, not a guarantee of a specific response time; provider load, rate limits and network latency still matter.
+
+## More Games multiplayer
+- Added an actual two-player, five-round Trivia Duel flow to the public More Games menu.
+- A member can challenge a friend, the invited friend must accept, and both players submit one answer per round.
+- Scores are shared and win/loss/draw results are written to the existing minigame statistics.
+- Other complex More Games titles remain solo editions; they have not been falsely relabeled as multiplayer.
+
+## Server templates and backups panel
+- Added `/server-panel`, an administrator-only panel with Create Template, Copy Template and Download Backup actions.
+- Copy Template accepts an official Discord template URL or a source server ID where Liebe is installed and the user is an Administrator.
+- Download Backup exports a JSON file containing the supported server structure: roles, categories, text/announcement/voice channels and role-based channel overwrites.
+- Added `/backup-restore file:`. It validates the Liebe backup format, shows a confirmation preview, and restores additively using the same safe importer.
+- Existing items are skipped rather than overwritten or deleted. High-impact administration/moderation permissions are stripped during import.
+- This is a structure backup, not a full Discord backup: it does not contain message history, members, integrations, webhooks, emojis, attachments or every Discord channel type.
+
+## Validation status
+- All Python files pass `py_compile`.
+- Live Discord interactions, Gemini API calls, permission behavior and actual server restore operations still require testing in a staging Discord server with the project's dependencies and credentials. Do not treat compile checks as a live integration test.
+
+## Unified control center
+- Added `/panel` as a single navigation entry point for Games, Cricket, Tickets, AI Chat, Moderation, Templates & Backups, Music and Logs.
+- The panel opens the existing functional game, music, moderation and template controls where available; AI channel selection/disable is available directly in the panel.
+- Cricket and ticket setup/log configuration pages currently provide their existing command workflows rather than replacing every setup command with a full interactive wizard. Existing commands remain available for compatibility.
+
+## V1.04 release hardening
+- AI trigger behavior is now strict opt-in: direct mentions or replies to Liebe only. The timed follow-up window was removed to avoid interrupting member-to-member conversations.
+- `/playmusic` now searches for up to five results and lets the requester choose a track before playback. Liebe joins the requester's current voice channel automatically.
+- Music refuses to move Liebe away from another active voice channel. Queue size is capped, playback errors are logged, and panel controls are limited to listeners in Liebe's voice channel.
+- `requirements.txt` installs `discord.py[voice]`, which includes the Discord voice dependencies. `Dockerfile` installs FFmpeg and the Opus runtime library.
+- Destructive `/nuke` and conversational `nuke` now require Administrator permission, including confirmation-button rechecks.
+- The duplicate legacy `conversational_server_actions` listener remains unloaded because `conversational_moderation` already handles those text triggers; loading both would execute the same request twice.
+- Startup now fails if any configured core extension fails to load instead of silently running a partial bot.
+
+## Deployment note
+- For Render, switch the existing service runtime to Docker and deploy the included `Dockerfile`; this installs FFmpeg, Opus, and the Linux voice build dependencies in a predictable image. Keep the start command defined by the Dockerfile. Render documents that a service runtime can be changed in Settings → Build → Source. Native Render runtimes currently include FFmpeg, but Docker is the more deterministic setup for the complete voice dependency stack.
+- Required Discord bot permissions for music: View Channels, Connect, Speak. The bot must also have the server/channel permissions required by the other enabled features. Keep `DISCORD_TOKEN` and Gemini API keys in host environment variables, never in source files.
+- Queues are in memory and are cleared on process restart. Music source availability can change, and not every URL/provider is guaranteed to play.
+- Static validation: Python compilation passed in the build workspace. Runtime imports, Discord voice connection, FFmpeg playback, API calls and permission behavior still need a live staging-server test with the actual host environment.

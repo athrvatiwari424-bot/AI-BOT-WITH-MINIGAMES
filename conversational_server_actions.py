@@ -23,8 +23,8 @@ class NukeConfirmationView(discord.ui.View):
         if interaction.user.id != self.requester_id:
             await interaction.response.send_message("Only the moderator who started this confirmation can use it.", ephemeral=True)
             return False
-        if not interaction.user.guild_permissions.manage_channels and not interaction.user.guild_permissions.administrator:
-            await interaction.response.send_message("Manage Channels permission is required.", ephemeral=True)
+        if not interaction.user.guild_permissions.administrator:
+            await interaction.response.send_message("Administrator permission is required for a destructive channel reset.", ephemeral=True)
             return False
         return True
 
@@ -119,8 +119,8 @@ class ConversationalServerActions(commands.Cog):
         actor, guild, channel = message.author, message.guild, message.channel
         if not isinstance(actor, discord.Member) or not isinstance(channel, discord.TextChannel):
             return await self._reply(message, "Nuke is only available in a server text channel.")
-        if not (actor.guild_permissions.manage_channels or actor.guild_permissions.administrator):
-            return await self._reply(message, "You need Manage Channels permission to reset a channel.")
+        if not actor.guild_permissions.administrator:
+            return await self._reply(message, "Administrator permission is required for a destructive channel reset.")
         bot_member = guild.me
         if not bot_member or not (bot_member.guild_permissions.manage_channels or bot_member.guild_permissions.administrator):
             return await self._reply(message, "I need Manage Channels permission to reset a channel.")

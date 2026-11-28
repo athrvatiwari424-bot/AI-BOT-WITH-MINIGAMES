@@ -596,8 +596,8 @@ class ConversationalModerationCog(commands.Cog):
             target_ch = self._find_channel(guild, args) or channel
             if not isinstance(target_ch, discord.TextChannel):
                 return await self._reply(message, "Only text channels can be nuked.")
-            if not isinstance(message.author, discord.Member) or not (message.author.guild_permissions.manage_channels or message.author.guild_permissions.administrator):
-                return await self._reply(message, "You need Manage Channels permission to reset a channel.")
+            if not isinstance(message.author, discord.Member) or not message.author.guild_permissions.administrator:
+                return await self._reply(message, "Administrator permission is required for a destructive channel reset.")
             from conversational_server_actions import NukeConfirmationView
             view = NukeConfirmationView(target_ch, message.author.id)
             prompt = await self._reply(message, f"⚠️ This will replace **#{target_ch.name}** and remove its message history. Confirm only if intended.", view=view)

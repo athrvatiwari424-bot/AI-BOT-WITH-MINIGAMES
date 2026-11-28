@@ -499,16 +499,14 @@ class GamesHubView(discord.ui.View):
         async def open_more(interaction):
             from extended_games import MoreGamesView
             embed=discord.Embed(title="🎮 Liebe · More Games",description="Choose a category to explore 25 additional games.",color=discord.Color.blurple())
-            await interaction.response.send_message(embed=embed,view=MoreGamesView(self.owner),ephemeral=True)
+            await interaction.response.send_message(embed=embed,view=MoreGamesView(interaction.user))
         more.callback=open_more
         self.add_item(more)
-    async def interaction_check(self,interaction):
-        if interaction.user.id!=self.owner.id:
-            await interaction.response.send_message("Open `/games` to start your own game menu.",ephemeral=True); return False
-        return True
     async def select_game(self,interaction):
         game=interaction.data["values"][0]
-        view=GameLaunchView(self.owner,game)
+        # The hub is public; each member who selects a game becomes that session's player.
+        player=interaction.user
+        view=GameLaunchView(player,game)
         embed=discord.Embed(title=f"{game}",description="Choose how you want to play. Tic-Tac-Toe and Connect 4 support both AI and friend matches; the other games are solo challenges against Liebe.",color=discord.Color.blurple())
         await interaction.response.edit_message(embed=embed,view=view)
 
@@ -602,10 +600,10 @@ class MiniGames(commands.Cog):
         embed.add_field(name="Losses / Draws",value=f"{losses} / {draws}",inline=True); embed.add_field(name="Achievements",value=str(achievement_count),inline=True)
         if games: embed.add_field(name="Game breakdown",value="\n".join(f"**{g}** · {w}/{p} wins" for g,p,w in games[:8]),inline=False)
         else: embed.description="No minigame stats yet. Use `/games` to start!"
-        await interaction.response.send_message(embed=embed,ephemeral=True)
+        await interaction.response.send_message(embed=embed)
 
     @app_commands.guild_only()
-    @app_commands.command(name="achievements",description="View your unlocked minigame achievements.")
+    @app_commands.command(name="achievements",description="View your or another member's unlocked achievements.")
     async def achievements(self,interaction:discord.Interaction,member:discord.Member|None=None):
         target=member or interaction.user
         async with aiosqlite.connect(DB_PATH) as db:
@@ -613,7 +611,7 @@ class MiniGames(commands.Cog):
         embed=discord.Embed(title=f"🏅 {target.display_name}'s Achievements",color=discord.Color.gold())
         if rows: embed.description="\n".join(f"**{ACHIEVEMENTS.get(k,(k,''))[0]}**\n{ACHIEVEMENTS.get(k,('', ''))[1]}" for k,_ in rows)
         else: embed.description="No achievements unlocked yet. Play games to earn your first one!"
-        await interaction.response.send_message(embed=embed,ephemeral=True)
+        await interaction.response.send_message(embed=embed)
 
     @app_commands.guild_only()
     @app_commands.command(name="serverstats",description="View this server's minigame activity.")
@@ -624,7 +622,7 @@ class MiniGames(commands.Cog):
         embed=discord.Embed(title=f"📊 {interaction.guild.name} · Game Stats",color=discord.Color.blurple())
         embed.add_field(name="Player-games",value=str(total),inline=True); embed.add_field(name="Players",value=str(players),inline=True); embed.add_field(name="Wins recorded",value=str(wins),inline=True)
         embed.add_field(name="Popular games",value="\n".join(f"{g}: **{n}**" for g,n in popular) or "No games played yet.",inline=False)
-        await interaction.response.send_message(embed=embed,ephemeral=True)
+        await interaction.response.send_message(embed=embed)
 
     @app_commands.guild_only()
     @app_commands.command(name="tictactoe",description="Play Tic-Tac-Toe against Liebe or challenge a member.")

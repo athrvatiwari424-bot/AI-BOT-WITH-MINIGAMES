@@ -131,14 +131,14 @@ class CommunityFeatures(commands.Cog):
     async def help_command(self, interaction: discord.Interaction):
         row = await self._setting(interaction.guild_id) if interaction.guild_id else None
         rules = row[2] if row and row[2] else "Server rules have not been configured yet."
-        embed = discord.Embed(title="Liebe | Member Help", description="**Member commands**\n`/poll` create a poll\n`/birthday` save your birthday\n`/birthdays` view this month's birthdays\n`/invites` view your invite count\n`/leaderboard` view invite rankings\n\n**Server rules**\n" + rules[:3000], color=discord.Color.blurple())
+        embed = discord.Embed(title="Liebe | Member Help", description="**Member commands**\n`/poll` create a poll\n`/birthday` save your birthday\n`/birthdays` view this month's birthdays\n`/invites` view your invite count\n`/leaderboard` view invite rankings\n`/games` open the game center\n`/moregames` browse all games\n`/profile [member]` view game stats\n`/achievements [member]` view achievements\n`/serverstats` view server game activity\n\n**Server rules**\n" + rules[:3000], color=discord.Color.blurple())
         await interaction.response.send_message(embed=embed)
 
     @app_commands.guild_only()
     @app_commands.command(name="staffhelp", description="Show staff-only commands")
     @staff_only()
     async def staffhelp(self, interaction: discord.Interaction):
-        embed = discord.Embed(title="Liebe | Staff Help", description="**Moderation**\n`/punishment`, `/ban`, `/kick`, `/timeout`, `/purge`, `/bans`\n\n**Server setup**\n`/echo`, `/message-log`, `/mod-log`, `/bot-log`, `/bot-update-log`, `/ticket-setup`, `/ticket-edit`, `/template-copy`, `/reactionrole`, `/welcomesetup`, `/invitesetup`, `/setrules`, `/rolecolor`\n\nUse conversational commands such as `warn @member reason` where enabled. Every action still checks Discord permissions and hierarchy.", color=discord.Color.dark_teal())
+        embed = discord.Embed(title="Liebe | Staff Help", description="**Moderation**\n`/punishment`, `/ban`, `/kick`, `/timeout`, `/purge`, `/bans`\n\n**Server setup**\n`/echo`, `/message-log`, `/mod-log`, `/bot-log`, `/bot-update-log`, `/ticket-setup`, `/ticket-edit`, `/template-create`, `/template-copy`, `/reactionrole`, `/welcomesetup`, `/invitesetup`, `/setrules`, `/rolecolor`\n\nUse conversational commands such as `warn @member reason` where enabled. Every action still checks Discord permissions and hierarchy.", color=discord.Color.dark_teal())
         await interaction.response.send_message(embed=embed, ephemeral=True)
 
     @app_commands.guild_only()
@@ -288,7 +288,7 @@ class CommunityFeatures(commands.Cog):
         if re.match(r"^help$", raw, re.I):
             row = await self._setting(message.guild.id)
             rules = row[2] if row and row[2] else "Server rules have not been configured yet."
-            embed = discord.Embed(title="Liebe | Member Help", description="`poll <question>` · `/poll`\n`birthday <month> <day>` · `/birthday`\n`birthdays` · `/birthdays`\n`invites` · `/invites`\n`leaderboard` · `/leaderboard`\n\n**Server Rules**\n" + rules[:2500], color=discord.Color.blurple())
+            embed = discord.Embed(title="Liebe | Member Help", description="`poll <question>` · `/poll`\n`birthday <month> <day>` · `/birthday`\n`birthdays` · `/birthdays`\n`invites` · `/invites`\n`leaderboard` · `/leaderboard`\n`/games`, `/moregames` · game menus\n`/profile`, `/achievements`, `/serverstats` · game stats\n\n**Server Rules**\n" + rules[:2500], color=discord.Color.blurple())
             await message.reply(embed=embed, mention_author=False, allowed_mentions=discord.AllowedMentions.none()); return
         if re.fullmatch(r"birthdays", raw, re.I):
             from datetime import datetime

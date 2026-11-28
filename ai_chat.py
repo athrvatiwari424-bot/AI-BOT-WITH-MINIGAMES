@@ -41,6 +41,7 @@ class AIChatCog(commands.Cog):
         self.user_memories: dict[tuple[int, int], str] = {}
         self.memory_cooldowns: dict[tuple[int, int], float] = {}
         self.cooldowns: dict[str, float] = {}
+        self._key_cursor = 0
         self.stats = {"messages_sent": 0, "timeouts": 0, "bans": 0}
 
         keys = list(dict.fromkeys(
@@ -52,11 +53,11 @@ class AIChatCog(commands.Cog):
             genai.Client(api_key=key, http_options=types.HttpOptions(timeout=15000))
             for key in keys
         ]
+        # Flash-Lite is the low-latency default; larger Flash models are fallbacks.
         self.models = [
+            "gemini-3.1-flash-lite",
             "gemini-3.8-flash",
             "gemini-3.6-flash",
-            "gemini-3.1-flash-lite",
-            "gemini-3.5-flash-lite",
         ]
         self.active_engine = "Gemini Ready"
 
@@ -143,6 +144,9 @@ class AIChatCog(commands.Cog):
                 logger.warning("Could not send reply in channel %s", message.channel.id)
 
     async def generate_gemini_reply(self, system_prompt: str, prompt: str) -> tuple[str | None, str | None]:
+        """Use a short, bounded fallback chain instead of serially trying every key/model."""
+        if not self.clients:
+            return None, "No Gemini API keys are configured."
         last_error = None
         safety = [
             types.SafetySetting(category=category, threshold=types.HarmBlockThreshold.BLOCK_MEDIUM_AND_ABOVE)
@@ -153,39 +157,66 @@ class AIChatCog(commands.Cog):
                 types.HarmCategory.HARM_CATEGORY_DANGEROUS_CONTENT,
             )
         ]
-        for index, client in enumerate(self.clients):
-            for model_name in self.models:
-                tag = f"Key#{index + 1}:{model_name}"
-                now = time.monotonic()
-                if self.cooldowns.get(tag, 0) > now:
-                    continue
-                try:
-                    response = await asyncio.wait_for(
-                        client.aio.models.generate_content(
-                            model=model_name,
-                            contents=prompt,
-                            config=types.GenerateContentConfig(
-                                system_instruction=system_prompt,
-                                temperature=0.8,
-                                max_output_tokens=420,
-                                safety_settings=safety,
-                            ),
+        # Rotate the first key so one key does not absorb every request. Keep the
+        # fallback bounded: the old 3-key x 4-model serial loop could take minutes.
+        order = list(range(len(self.clients)))
+        if order:
+            shift = self._key_cursor % len(order)
+            order = order[shift:] + order[:shift]
+            self._key_cursor += 1
+        # Cap one user turn to three requests total. The former nested loop could
+        # try every model on every key and leave users waiting far too long.
+        for attempt, model_name in enumerate(self.models[:3]):
+            index = order[attempt % len(order)]
+            tag = f"Key#{index + 1}:{model_name}"
+            now = time.monotonic()
+            if self.cooldowns.get(tag, 0) > now:
+                continue
+            try:
+                response = await asyncio.wait_for(
+                    self.clients[index].aio.models.generate_content(
+                        model=model_name,
+                        contents=prompt,
+                        config=types.GenerateContentConfig(
+                            system_instruction=system_prompt,
+                            temperature=0.8,
+                            max_output_tokens=420,
+                            safety_settings=safety,
                         ),
-                        timeout=15.0,
-                    )
-                    if response and response.text and response.text.strip():
-                        self.active_engine = f"Gemini Key#{index + 1} ({model_name})"
-                        return response.text.strip(), None
-                except Exception as error:
-                    error_text = str(error)
-                    self.cooldowns[tag] = now + (
-                        3600 if "404" in error_text or "NOT_FOUND" in error_text
-                        else 60 if "429" in error_text or "RESOURCE_EXHAUSTED" in error_text
-                        else 300
-                    )
-                    last_error = f"{tag}: {error}"
-                    logger.warning("Gemini request failed: %s", last_error)
-        return None, last_error or "All configured Gemini models are unavailable."
+                    ),
+                    timeout=8.0,
+                )
+                if response and response.text and response.text.strip():
+                    self.active_engine = f"Gemini Key#{index + 1} ({model_name})"
+                    return response.text.strip(), None
+                last_error = f"{tag}: empty response"
+            except asyncio.TimeoutError:
+                self.cooldowns[tag] = now + 15
+                last_error = f"{tag}: request timed out"
+                logger.warning("Gemini request timed out: %s", tag)
+            except Exception as error:
+                error_text = str(error)
+                self.cooldowns[tag] = now + (
+                    3600 if "404" in error_text or "NOT_FOUND" in error_text
+                    else 60 if "429" in error_text or "RESOURCE_EXHAUSTED" in error_text
+                    else 30
+                )
+                last_error = f"{tag}: {error}"
+                logger.warning("Gemini request failed: %s", last_error)
+        return None, last_error or "All configured Gemini models are temporarily unavailable."
+
+    async def _reply_targets_bot(self, message: discord.Message) -> bool:
+        """True only for a reply to Liebe; cached and uncached references supported."""
+        reference = message.reference
+        if not reference or not reference.message_id:
+            return False
+        referenced = reference.resolved
+        if referenced is None:
+            try:
+                referenced = await message.channel.fetch_message(reference.message_id)
+            except (discord.NotFound, discord.Forbidden, discord.HTTPException):
+                return False
+        return bool(referenced and referenced.author and self.bot.user and referenced.author.id == self.bot.user.id)
 
     async def auto_update_memory(self, guild_id: int, user_id: int, message_text: str):
         if not self.clients or len(message_text.strip()) < 35:
@@ -281,14 +312,14 @@ class AIChatCog(commands.Cog):
         mentioned = any(user.id == self.bot.user.id for user in message.mentions) or bool(
             re.search(mention_pattern, message.content)
         )
-        if self.ai_channels.get(message.guild.id) != message.channel.id and not mentioned:
+        replied_to_bot = await self._reply_targets_bot(message)
+        # Strict opt-in: only a direct mention or a reply to a Liebe message
+        # can trigger AI. No timed channel focus, so member-to-member chat stays theirs.
+        if not (mentioned or replied_to_bot):
             return
         content = re.sub(mention_pattern, "", message.content).strip()
         if not content:
-            if mentioned:
-                content = "The member mentioned Liebe without adding a question. Greet them briefly and ask how you can help."
-            else:
-                return
+            content = "The member addressed Liebe without adding a question. Greet them briefly and ask how you can help."
         member = message.author if isinstance(message.author, discord.Member) else message.guild.get_member(message.author.id)
         if member is None:
             return

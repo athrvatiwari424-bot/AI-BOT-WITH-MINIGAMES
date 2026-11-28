@@ -423,11 +423,8 @@ class GameSelectView(discord.ui.View):
         super().__init__(timeout=180); self.owner=owner; self.category=category
         self.add_item(GameSelect(category))
         back=discord.ui.Button(label="Back to categories",style=discord.ButtonStyle.secondary)
-        async def cb(i): await i.response.edit_message(embed=discord.Embed(title="🎮 Liebe · More Games",description="Choose a category.",color=discord.Color.blurple()),view=MoreGamesView(owner))
+        async def cb(i): await i.response.edit_message(embed=discord.Embed(title="🎮 Liebe · More Games",description="Choose a category.",color=discord.Color.blurple()),view=MoreGamesView(i.user))
         back.callback=cb; self.add_item(back)
-    async def interaction_check(self,i):
-        if i.user.id!=self.owner.id: await i.response.send_message("Open `/moregames` to use your own menu.",ephemeral=True); return False
-        return True
 class GameSelect(discord.ui.Select):
     def __init__(self, category): super().__init__(placeholder="Select a game",options=[discord.SelectOption(label=g) for g in CATALOG[category]])
     async def callback(self,i):
@@ -449,16 +446,130 @@ class GameSelect(discord.ui.Select):
                 b=discord.ui.Button(label=opt,style=discord.ButtonStyle.primary,row=n//2)
                 async def cb(inter,choice=n): await view.finish(inter,choice==view.data["answer"],f"{view.data['question']}\nCorrect answer: **{view.data['options'][view.data['answer']]}**")
                 b.callback=cb; view.add_item(b)
-        elif game=="Flag Guessing": pass
         elif game=="Word Chain": view.data.update(used=set(),count=0)
-        elif game=="Sentence Builder": pass
         embed=view.embed()
         await i.response.edit_message(embed=embed,view=view)
-class MoreGamesView(discord.ui.View):
-    def __init__(self,owner): super().__init__(timeout=180); self.owner=owner; self.add_item(CategorySelect())
-    async def interaction_check(self,i):
-        if i.user.id!=self.owner.id: await i.response.send_message("Open `/moregames` to use your own menu.",ephemeral=True); return False
+
+
+class TriviaDuelView(discord.ui.View):
+    """Shared five-round quiz duel; both players answer the same questions."""
+    def __init__(self, challenger: discord.Member, opponent: discord.Member, guild_id: int):
+        super().__init__(timeout=300)
+        self.players = (challenger, opponent)
+        self.guild_id = guild_id
+        pool = [item for group in QUIZZES.values() for item in group]
+        self.questions = random.sample(pool, min(5, len(pool)))
+        self.index = 0
+        self.answers = {}
+        self.scores = {challenger.id: 0, opponent.id: 0}
+        self.finished = False
+        self._build_buttons()
+
+    async def interaction_check(self, interaction: discord.Interaction):
+        if interaction.user.id not in self.scores:
+            await interaction.response.send_message("Only the two invited players can answer this duel.", ephemeral=True)
+            return False
+        if self.finished:
+            await interaction.response.send_message("This duel has ended.", ephemeral=True)
+            return False
         return True
+
+    def _build_buttons(self):
+        self.clear_items()
+        question, options, _ = self.questions[self.index]
+        for idx, option in enumerate(options):
+            button = discord.ui.Button(label=option[:80], style=discord.ButtonStyle.primary, row=idx // 2)
+            async def callback(interaction, choice=idx):
+                if interaction.user.id in self.answers:
+                    return await interaction.response.send_message("Your answer for this round is already locked.", ephemeral=True)
+                self.answers[interaction.user.id] = choice
+                if len(self.answers) == 2:
+                    correct = self.questions[self.index][2]
+                    for user_id, answer in self.answers.items():
+                        if answer == correct:
+                            self.scores[user_id] += 1
+                    self.index += 1
+                    self.answers = {}
+                    if self.index >= len(self.questions):
+                        self.finished = True
+                        a, b = self.players
+                        sa, sb = self.scores[a.id], self.scores[b.id]
+                        if sa == sb:
+                            await _record(self.guild_id, a.id, "Trivia Duel", "draw")
+                            await _record(self.guild_id, b.id, "Trivia Duel", "draw")
+                            result = f"It's a draw! **{sa} - {sb}**"
+                        else:
+                            winner, loser = (a, b) if sa > sb else (b, a)
+                            await _record(self.guild_id, winner.id, "Trivia Duel", "win")
+                            await _record(self.guild_id, loser.id, "Trivia Duel", "loss")
+                            result = f"🏆 {winner.mention} wins **{sa} - {sb}**!"
+                        for child in self.children:
+                            child.disabled = True
+                        return await interaction.response.edit_message(embed=discord.Embed(title="🏁 Trivia Duel · Finished", description=result, color=discord.Color.green()), view=self)
+                    self._build_buttons()
+                    return await interaction.response.edit_message(embed=self.embed(), view=self)
+                await interaction.response.edit_message(embed=self.embed(), view=self)
+            button.callback = callback
+            self.add_item(button)
+
+    def embed(self):
+        question, options, _ = self.questions[self.index]
+        a, b = self.players
+        waiting = "Both players have answered. Moving to the next round…" if len(self.answers) == 2 else "Waiting for both players to lock in an answer."
+        embed = discord.Embed(title=f"⚔️ Trivia Duel · Round {self.index + 1}/{len(self.questions)}", description=f"**{question}**\n\n{a.mention}: **{self.scores[a.id]}**\n{b.mention}: **{self.scores[b.id]}**\n\n{waiting}", color=discord.Color.blurple())
+        for player in self.players:
+            embed.add_field(name=player.display_name, value="Answer locked ✅" if player.id in self.answers else "Choosing…", inline=True)
+        return embed
+
+
+class TriviaDuelInviteView(discord.ui.View):
+    def __init__(self, challenger: discord.Member, opponent: discord.Member, guild_id: int):
+        super().__init__(timeout=90)
+        self.challenger, self.opponent, self.guild_id = challenger, opponent, guild_id
+
+    @discord.ui.button(label="Accept", style=discord.ButtonStyle.success, emoji="✅")
+    async def accept(self, interaction: discord.Interaction, button: discord.ui.Button):
+        if interaction.user.id != self.opponent.id:
+            return await interaction.response.send_message("Only the invited player can accept.", ephemeral=True)
+        view = TriviaDuelView(self.challenger, self.opponent, self.guild_id)
+        await interaction.response.edit_message(content=f"{self.challenger.mention} vs {self.opponent.mention}", embed=view.embed(), view=view)
+
+    @discord.ui.button(label="Decline", style=discord.ButtonStyle.secondary, emoji="✖️")
+    async def decline(self, interaction: discord.Interaction, button: discord.ui.Button):
+        if interaction.user.id != self.opponent.id:
+            return await interaction.response.send_message("Only the invited player can decline.", ephemeral=True)
+        for child in self.children:
+            child.disabled = True
+        await interaction.response.edit_message(content="Challenge declined.", embed=None, view=self)
+
+
+class FriendChallengeSelect(discord.ui.View):
+    def __init__(self, challenger: discord.Member):
+        super().__init__(timeout=90)
+        self.challenger = challenger
+        picker = discord.ui.UserSelect(placeholder="Choose a friend to challenge", min_values=1, max_values=1)
+        async def picked(interaction: discord.Interaction):
+            if interaction.user.id != self.challenger.id:
+                return await interaction.response.send_message("Only the person who opened this picker can choose a player.", ephemeral=True)
+            opponent = picker.values[0]
+            if opponent.bot or opponent.id == self.challenger.id:
+                return await interaction.response.send_message("Choose another human member.", ephemeral=True)
+            invite = TriviaDuelInviteView(self.challenger, opponent, interaction.guild_id)
+            await interaction.response.send_message(f"{opponent.mention}, **{self.challenger.display_name}** challenged you to a five-round Trivia Duel!", view=invite, allowed_mentions=discord.AllowedMentions(users=True))
+            self.stop()
+        picker.callback = picked
+        self.add_item(picker)
+
+
+class MoreGamesView(discord.ui.View):
+    def __init__(self,owner):
+        super().__init__(timeout=180); self.owner=owner; self.add_item(CategorySelect())
+
+    @discord.ui.button(label="Challenge a Friend · Trivia Duel", style=discord.ButtonStyle.success, emoji="⚔️", row=1)
+    async def challenge_friend(self, interaction: discord.Interaction, button: discord.ui.Button):
+        if interaction.user.id != self.owner.id:
+            return await interaction.response.send_message("Open your own More Games menu to start a challenge.", ephemeral=True)
+        await interaction.response.send_message("Choose a friend to challenge:", view=FriendChallengeSelect(interaction.user), ephemeral=True)
 
 class ExtendedGames(commands.Cog):
     def __init__(self,bot): self.bot=bot
@@ -466,5 +577,5 @@ class ExtendedGames(commands.Cog):
     @app_commands.command(name="moregames",description="Open Liebe's expanded game library.")
     async def moregames(self,i:discord.Interaction):
         embed=discord.Embed(title="🎮 Liebe · More Games",description="Choose a category to explore 25 additional games. Some complex board and party games are lightweight solo editions in this release.",color=discord.Color.blurple())
-        await i.response.send_message(embed=embed,view=MoreGamesView(i.user),ephemeral=True)
+        await i.response.send_message(embed=embed,view=MoreGamesView(i.user))
 async def setup(bot): await bot.add_cog(ExtendedGames(bot))

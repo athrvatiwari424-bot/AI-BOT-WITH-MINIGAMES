@@ -13,18 +13,22 @@ intents = discord.Intents.default()
 intents.message_content = True
 intents.members = True
 bot = commands.Bot(command_prefix="!", intents=intents)
+_commands_synced = False
 
 
 @bot.event
 async def on_ready():
+    global _commands_synced
     await init_db()
     logger.info("Logged in as %s (ID: %s)", bot.user, bot.user.id)
-    try:
-        synced = await bot.tree.sync()
-        logger.info("Synced %s slash command(s).", len(synced))
-        logger.info("Registered slash commands: %s", ", ".join(sorted(command.name for command in bot.tree.get_commands())))
-    except Exception:
-        logger.exception("Failed to sync slash commands")
+    if not _commands_synced:
+        try:
+            synced = await bot.tree.sync()
+            _commands_synced = True
+            logger.info("Synced %s slash command(s).", len(synced))
+            logger.info("Registered slash commands: %s", ", ".join(sorted(command.name for command in bot.tree.get_commands())))
+        except Exception:
+            logger.exception("Failed to sync slash commands")
 
 
 async def load_extensions():
@@ -42,6 +46,7 @@ async def load_extensions():
         "logging_system",
         "tickets",
         "server_templates",
+        "control_panel",
     ]
     for extension in initial_extensions:
         try:
@@ -49,10 +54,9 @@ async def load_extensions():
             logger.info("Loaded extension: %s", extension)
         except Exception:
             logger.exception("Failed to load extension %s", extension)
-            # Conversational moderation is a core feature; don't report a healthy
-            # service while silently running without it.
-            if extension in ("conversational_moderation", "community_features", "logging_system"):
-                raise
+            # Every listed extension is part of this release. Fail fast rather
+            # than reporting a healthy bot with silently missing features.
+            raise
 
 
 async def handle_ping(request):

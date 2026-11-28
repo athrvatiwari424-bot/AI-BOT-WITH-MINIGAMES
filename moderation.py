@@ -219,8 +219,8 @@ class Moderation(commands.Cog):
         await interaction.response.send_message(embed=embed, view=ManageView())
 
     @app_commands.command(name="nuke", description="Clone and delete the current channel to wipe messages")
-    @app_commands.default_permissions(manage_channels=True)
-    @app_commands.checks.has_permissions(manage_channels=True)
+    @app_commands.default_permissions(administrator=True)
+    @app_commands.checks.has_permissions(administrator=True)
     async def nuke(self, interaction: discord.Interaction):
         from conversational_server_actions import NukeConfirmationView
         if not isinstance(interaction.channel, discord.TextChannel):
