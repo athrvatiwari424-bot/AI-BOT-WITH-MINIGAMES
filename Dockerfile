@@ -1,4 +1,8 @@
+FROM denoland/deno:bin AS deno
+
 FROM python:3.11-slim
+COPY --from=deno /deno /usr/local/bin/deno
+RUN deno --version
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1

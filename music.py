@@ -297,7 +297,7 @@ class MusicCog(commands.Cog):
         return self.guild_states.setdefault(guild_id, {
             "queue": [], "current": None, "volume": 0.5, "loop": False,
             "started_at": None, "paused_at": None, "manual_restart": False,
-            "restart_seek": 0.0, "starting": False, "last_error": None,
+            "restart_seek": 0.0, "starting": False,
         })
 
     @staticmethod
@@ -322,19 +322,12 @@ class MusicCog(commands.Cog):
         state = self.get_guild_state(guild.id)
         vc = guild.voice_client
         current = state["current"]
-        is_active = bool(vc and (vc.is_playing() or vc.is_paused()))
-        if is_active and current:
+        if current and vc and (vc.is_playing() or vc.is_paused()):
             status = "⏸️ Paused" if vc.is_paused() else "▶️ Playing"
             now_playing = f"**[{current['title']}]({current['webpage_url']})**" if current.get("webpage_url") else f"**{current['title']}**"
-            duration = current.get("duration_str") or "—"
+            duration = current["duration_str"]
             elapsed = self.elapsed_seconds(state)
             progress = f"{_duration(elapsed)} / {duration}"
-        elif is_active:
-            status, now_playing, duration, progress = "▶️ Playing", "Audio is playing (track details unavailable).", "—", "—"
-        elif state.get("starting"):
-            status, now_playing, duration, progress = "⏳ Starting", "Preparing the selected track…", "—", "—"
-        elif state.get("last_error"):
-            status, now_playing, duration, progress = "⚠️ Playback error", "The last track could not be started.", "—", "—"
         else:
             status, now_playing, duration, progress = "⏹️ Idle", "Nothing playing right now.", "—", "—"
         embed = discord.Embed(title="🎛️ Liebe Music", color=discord.Color.blurple())
@@ -344,9 +337,6 @@ class MusicCog(commands.Cog):
         embed.add_field(name="Volume", value=f"{int(state['volume'] * 100)}%", inline=True)
         embed.add_field(name="Loop current track", value="On" if state["loop"] else "Off", inline=True)
         embed.add_field(name="Queue", value=str(len(state["queue"])), inline=True)
-        if state.get("last_error") and not is_active:
-            detail = str(state["last_error"]).replace("`", "'")[:900]
-            embed.add_field(name="Last playback error", value=detail, inline=False)
         if current and current.get("thumbnail"):
             embed.set_thumbnail(url=current["thumbnail"])
         embed.set_footer(text="/playmusic searches songs or adds a YouTube playlist. Controls are for listeners in Liebe's voice channel.")
@@ -354,7 +344,16 @@ class MusicCog(commands.Cog):
 
     @staticmethod
     def _extract_single(url: str) -> dict[str, Any] | None:
-        with yt_dlp.YoutubeDL(YDL_OPTIONS) as ydl:
+        # Resolve a fresh media URL immediately before playback. YouTube may
+        # return formats[] without a top-level url, so select an audio-capable
+        # HTTP format explicitly instead of treating that valid result as empty.
+        options = dict(YDL_OPTIONS)
+        options.update({
+            "format": "bestaudio[protocol^=http]/best[protocol^=http]/bestaudio/best",
+            "noplaylist": True,
+            "ignoreerrors": False,
+        })
+        with yt_dlp.YoutubeDL(options) as ydl:
             info = ydl.extract_info(url, download=False)
         if not info:
             return None
@@ -365,15 +364,34 @@ class MusicCog(commands.Cog):
         track = _metadata_track(info)
         if not track:
             return None
+
         stream_url = info.get("url")
         if not stream_url:
-            audio_formats = [f for f in (info.get("requested_formats") or info.get("formats") or [])
-                             if f.get("url") and (f.get("acodec") not in (None, "none"))]
-            if audio_formats:
-                audio_formats.sort(key=lambda f: (f.get("abr") or 0, f.get("asr") or 0), reverse=True)
-                stream_url = audio_formats[0]["url"]
+            candidates = list(info.get("requested_formats") or [])
+            candidates += list(info.get("formats") or [])
+            playable = []
+            for fmt in candidates:
+                media_url = fmt.get("url")
+                if not media_url or not str(media_url).startswith(("http://", "https://")):
+                    continue
+                if fmt.get("acodec") in (None, "none"):
+                    continue
+                playable.append(fmt)
+            if playable:
+                # Prefer audio-only formats, then the highest available audio bitrate.
+                playable.sort(key=lambda f: (
+                    f.get("vcodec") in (None, "none"),
+                    float(f.get("abr") or f.get("tbr") or 0),
+                ), reverse=True)
+                stream_url = playable[0].get("url")
+        if not stream_url:
+            log.warning(
+                "yt-dlp returned no playable audio URL for %s (extractor=%s, formats=%s)",
+                url, info.get("extractor_key"), len(info.get("formats") or []),
+            )
+            return None
         track["stream_url"] = stream_url
-        return track if track["stream_url"] else None
+        return track
 
     @staticmethod
     def _extract_search_provider(target: str) -> list[dict[str, Any]]:
@@ -547,13 +565,9 @@ class MusicCog(commands.Cog):
                 state["queue"].append(item)
             position = len(state["queue"])
             if not vc.is_playing() and not vc.is_paused() and state["current"] is None and not state["starting"]:
-                started = await self._start_next(guild)
+                await self._start_next(guild)
                 label = f" from **{discord.utils.escape_markdown(source_label[:80])}**" if source_label else ""
-                if started:
-                    await interaction.followup.send(f"▶️ Added **{len(tracks)}** track(s){label}. Playback has started.", ephemeral=True)
-                else:
-                    detail = str(state.get("last_error") or "Unknown playback error")[:700]
-                    await interaction.followup.send(f"⚠️ I found the track{label}, but couldn't start playback. **Reason:** `{detail}` Check the music panel and Render logs for details.", ephemeral=True)
+                await interaction.followup.send(f"▶️ Added **{len(tracks)}** track(s){label}. Playback is starting.", ephemeral=True)
             else:
                 label = f" from **{discord.utils.escape_markdown(source_label[:80])}**" if source_label else ""
                 await interaction.followup.send(f"➕ Added **{len(tracks)}** track(s){label} to the queue. Last new position: **{position}**.", ephemeral=True)
@@ -562,102 +576,78 @@ class MusicCog(commands.Cog):
         state = self.get_guild_state(guild.id)
         url = track.get("webpage_url")
         if not url:
-            raise ValueError("Track has no source webpage URL")
-        refreshed = await asyncio.wait_for(asyncio.to_thread(self._extract_single, url), timeout=30)
-        if not refreshed or not refreshed.get("stream_url"):
-            raise ValueError("The source returned no playable audio stream. It may be blocked or unavailable.")
+            raise ValueError("Track has no source URL")
+        refreshed = await asyncio.wait_for(asyncio.to_thread(self._extract_single, url), timeout=25)
+        if not refreshed:
+            raise ValueError("Source did not return a playable audio stream")
         track.update(refreshed)
-        ffmpeg = shutil.which("ffmpeg")
-        if not ffmpeg:
-            raise RuntimeError("FFmpeg executable is missing from the host")
+        if not shutil.which("ffmpeg"):
+            raise RuntimeError("FFmpeg executable is missing")
         before = FFMPEG_RECONNECT
         if seek_seconds > 0:
             before = f"-ss {seek_seconds:.2f} {before}"
-        vc = guild.voice_client
-        if not vc or not vc.is_connected():
-            raise RuntimeError("Liebe's voice connection was lost before playback")
-        if vc.is_playing() or vc.is_paused():
-            raise RuntimeError("The voice client is already playing another source")
         source = discord.PCMVolumeTransformer(
-            discord.FFmpegPCMAudio(track["stream_url"], executable=ffmpeg, before_options=before, options="-vn"),
+            discord.FFmpegPCMAudio(track["stream_url"], before_options=before, options="-vn"),
             volume=state["volume"],
         )
-        try:
-            loop = asyncio.get_running_loop()
-            state["started_at"] = time.monotonic() - seek_seconds
-            state["paused_at"] = None
-            state["last_error"] = None
+        vc = guild.voice_client
+        if not vc or not vc.is_connected():
+            raise RuntimeError("Voice connection was lost")
+        state["started_at"] = time.monotonic() - seek_seconds
+        state["paused_at"] = None
 
-            def after_playing(error: Exception | None):
+        def after_playing(error: Exception | None):
+            if error:
+                log.warning("Playback ended with an audio error in guild %s: %s", guild.id, error)
+            def schedule_next():
+                if state.get("manual_restart"):
+                    target = float(state.get("restart_seek", 0.0))
+                    state["manual_restart"] = False
+                    asyncio.create_task(self._restart_current(guild, target))
+                    return
                 if error:
-                    log.warning("Playback ended with an audio error in guild %s: %s", guild.id, error)
-                def schedule_next():
-                    if state.get("manual_restart"):
-                        target = float(state.get("restart_seek", 0.0))
-                        state["manual_restart"] = False
-                        asyncio.create_task(self._restart_current(guild, target))
-                        return
-                    if error:
-                        state["loop"] = False
-                        state["current"] = None
-                        state["last_error"] = str(error)[:500]
-                    state["started_at"] = None
-                    state["paused_at"] = None
-                    asyncio.create_task(self._start_next(guild))
-                try:
-                    loop.call_soon_threadsafe(schedule_next)
-                except RuntimeError:
-                    log.debug("Event loop closed while advancing music in guild %s", guild.id)
-
-            vc.play(source, after=after_playing)
-            if not vc.is_playing():
-                raise RuntimeError("Discord accepted the source but playback did not enter the playing state")
-        except Exception:
-            state["started_at"] = None
-            state["paused_at"] = None
+                    state["loop"] = False
+                    state["current"] = None
+                state["started_at"] = None
+                state["paused_at"] = None
+                asyncio.create_task(self._start_next(guild))
             try:
-                source.cleanup()
-            except Exception:
-                pass
-            raise
+                self.bot.loop.call_soon_threadsafe(schedule_next)
+            except RuntimeError:
+                log.debug("Event loop closed while advancing music in guild %s", guild.id)
 
-    async def _start_next(self, guild: discord.Guild) -> bool:
+        vc.play(source, after=after_playing)
+
+    async def _start_next(self, guild: discord.Guild):
         state = self.get_guild_state(guild.id)
         if state["starting"]:
-            return False
+            return
         state["starting"] = True
-        started = False
         try:
             vc = guild.voice_client
             if not vc or not vc.is_connected():
                 state["current"] = None
-                state["started_at"] = None
-                state["last_error"] = "Liebe is not connected to a voice channel"
-                return False
-            if vc.is_playing() or vc.is_paused():
-                return True
-            # Try queued tracks in order. A broken source is logged and skipped,
-            # but never reported as successful playback to the requester.
-            while state["queue"]:
+                return
+            if state["loop"] and state["current"]:
+                track = state["current"]
+            elif state["queue"]:
                 track = state["queue"].pop(0)
                 state["current"] = track
-                try:
-                    await self._resolve_and_play(guild, track, 0.0)
-                    state["last_error"] = None
-                    started = True
-                    break
-                except Exception as error:
-                    log.exception("Could not resolve/start track %s in guild %s", track.get("title"), guild.id)
-                    state["last_error"] = f"{type(error).__name__}: {error}"[:700]
-                    state["current"] = None
-                    state["loop"] = False
-                    state["started_at"] = None
-                    state["paused_at"] = None
-            if not started:
+            else:
                 state["current"] = None
                 state["started_at"] = None
                 state["paused_at"] = None
-            return started
+                return
+            try:
+                await self._resolve_and_play(guild, track, 0.0)
+            except Exception:
+                log.exception("Could not resolve/start track %s in guild %s", track.get("title"), guild.id)
+                state["current"] = None
+                state["loop"] = False
+                state["started_at"] = None
+                state["paused_at"] = None
+                if state["queue"]:
+                    asyncio.create_task(self._start_next(guild))
         finally:
             state["starting"] = False
 
@@ -669,7 +659,6 @@ class MusicCog(commands.Cog):
             return
         try:
             await self._resolve_and_play(guild, track, seek_seconds)
-            state["last_error"] = None
         except Exception:
             log.exception("Could not seek current track in guild %s; retrying from the beginning", guild.id)
             try:
