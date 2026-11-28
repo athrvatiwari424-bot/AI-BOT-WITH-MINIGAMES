@@ -40,7 +40,7 @@ PLAYLIST_OPTIONS = {
 }
 FFMPEG_RECONNECT = "-reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5"
 MAX_QUEUE = 100
-MAX_SEARCH_RESULTS = 5
+MAX_SEARCH_RESULTS = 10
 MAX_PLAYLIST_TRACKS = 50
 VOLUME_MAX = 1.0
 
@@ -559,7 +559,7 @@ class MusicCog(commands.Cog):
                 await self._start_next(guild)
 
     @app_commands.guild_only()
-    @app_commands.command(name="playmusic", description="Search for a song or add a YouTube playlist, then play it in your voice channel.")
+    @app_commands.command(name="playmusic", description="Search songs with live suggestions or add a YouTube playlist.")
     @app_commands.describe(song="Song name, supported video URL, or YouTube playlist URL")
     async def play_music(self, interaction: discord.Interaction, song: str):
         if not self.get_user_voice_channel(interaction):
@@ -575,6 +575,15 @@ class MusicCog(commands.Cog):
                     return await interaction.followup.send("I couldn't read any playable tracks from that playlist. Check that it is public or unlisted and try again.", ephemeral=True)
                 await self.enqueue_tracks(interaction, tracks, already_deferred=True, source_label=title)
                 return
+            # A URL selected from Discord autocomplete is already the exact
+            # requested result. Resolve it directly instead of showing a
+            # second, redundant result picker.
+            if song.strip().startswith(("https://", "http://")):
+                selected = await asyncio.wait_for(self.search_tracks(song.strip()), timeout=30)
+                if not selected:
+                    return await interaction.followup.send("That selected track is no longer available. Search again for another result.", ephemeral=True)
+                await self.enqueue_tracks(interaction, selected[:1], already_deferred=True)
+                return
             tracks = await asyncio.wait_for(self.search_tracks(song), timeout=30)
         except asyncio.TimeoutError:
             return await interaction.followup.send("That search took too long. Try again with a shorter query.", ephemeral=True)
@@ -586,6 +595,34 @@ class MusicCog(commands.Cog):
         lines = [f"**{i}.** {track['title']} · `{track['duration_str']}`" for i, track in enumerate(tracks, 1)]
         view = MusicSearchView(self, interaction.user.id, interaction.guild_id, tracks)
         await interaction.followup.send(embed=discord.Embed(title="🔎 Choose a song", description="\n".join(lines), color=discord.Color.blurple()), view=view, ephemeral=True)
+
+    @play_music.autocomplete("song")
+    async def play_music_autocomplete(
+        self, interaction: discord.Interaction, current: str
+    ) -> list[app_commands.Choice[str]]:
+        """Show live YouTube matches in Discord's native slash autocomplete."""
+        query = (current or "").strip()
+        if len(query) < 2 or _is_playlist_url(query):
+            return []
+        try:
+            # Discord autocomplete has a short response deadline. Keep this
+            # bounded and fail closed to an empty suggestion list.
+            tracks = await asyncio.wait_for(self.search_tracks(query), timeout=2.1)
+        except Exception:
+            log.debug("Music autocomplete search failed or timed out", exc_info=True)
+            return []
+        choices: list[app_commands.Choice[str]] = []
+        seen: set[str] = set()
+        for track in tracks[:MAX_SEARCH_RESULTS]:
+            url = str(track.get("webpage_url") or "")
+            if not url or url in seen:
+                continue
+            seen.add(url)
+            title = str(track.get("title") or "Unknown track")
+            duration = str(track.get("duration_str") or "")
+            label = f"{title} · {duration}" if duration else title
+            choices.append(app_commands.Choice(name=label[:100], value=url[:100]))
+        return choices
 
     @app_commands.guild_only()
     @app_commands.command(name="joinmusic", description="Join your current voice channel if it is not already busy elsewhere.")

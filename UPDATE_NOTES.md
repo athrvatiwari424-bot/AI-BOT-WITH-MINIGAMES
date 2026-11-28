@@ -136,3 +136,11 @@ This update is based on the latest expanded-games v1.03 project.
 ## Log startup hotfix
 - Renamed the internal callbacks behind `/bot-log` and `/bot-update-log`. The slash-command names remain unchanged, but the Python method names no longer begin with the reserved `bot_` prefix that prevents discord.py Cog loading.
 - Updated the automatic release announcement version label so servers can receive the corrected release notice.
+
+
+## Native music autocomplete update
+- `/playmusic` now provides live Discord slash-command autocomplete suggestions while the user types a song query.
+- Suggestions are searched from YouTube through yt-dlp and show up to ten matching tracks with durations.
+- Selecting an autocomplete result and submitting the command queues that exact selected track and starts playback automatically; it does not show a second result picker.
+- Manually typed search text still opens the interactive result selector, and supported YouTube playlist URLs still use playlist queue handling.
+- Autocomplete searches are time-bounded to avoid hanging Discord's short autocomplete response window; if the source is slow or unavailable, suggestions may temporarily be empty.
