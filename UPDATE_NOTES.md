@@ -107,3 +107,32 @@ This update is based on the latest expanded-games v1.03 project.
 - Required Discord bot permissions for music: View Channels, Connect, Speak. The bot must also have the server/channel permissions required by the other enabled features. Keep `DISCORD_TOKEN` and Gemini API keys in host environment variables, never in source files.
 - Queues are in memory and are cleared on process restart. Music source availability can change, and not every URL/provider is guaranteed to play.
 - Static validation: Python compilation passed in the build workspace. Runtime imports, Discord voice connection, FFmpeg playback, API calls and permission behavior still need a live staging-server test with the actual host environment.
+
+
+## Music and personal voice rooms (V1.04 release update)
+
+- `/playmusic` still searches songs and displays up to five selectable results. It now also recognizes YouTube playlist URLs and queues up to 50 playlist entries per request (subject to the 100-track queue cap). Playlist access depends on the playlist being public or accessible by its shared link.
+- `/musicpanel` is public so listeners in Liebe's current voice channel can use the controls. It includes pause/resume, rewind 10 seconds, skip, stop, loop, queue view, clear queue, volume down/up and a Max Volume button capped at 100%.
+- Rewind re-resolves the selected source and asks FFmpeg to seek. Seek support can vary by source; a stream that does not support seeking may fail to rewind.
+- Added `/voicepanel` and a **My Voice Room** entry in `/panel`. Each member can create one private temporary voice channel per server, lock/unlock it, hide/show it, rename it, set a 0–99 user limit, or delete it.
+- Temporary room ownership is stored in SQLite and survives bot restarts. Rooms are removed when empty. If Liebe cannot move the owner automatically, the owner can join the room manually; an unjoined empty room is cleaned up after two minutes.
+- The temporary room starts private to its owner and server Administrators. Unlocking makes it visible/joinable by members according to server permissions.
+- Temporary room setup requires **Manage Channels**. **Move Members** is additionally required for automatic movement into the newly created room.
+
+## Validation status for this update
+
+- All project Python files pass `py_compile` after extraction.
+- Static checks confirm the new `voice_rooms` extension is loaded and the new slash commands are declared.
+- This workspace does not have `discord.py`, `aiosqlite`, or `yt-dlp` installed and cannot perform live Discord voice/API tests. Test the music source, playlist extraction, rewind, and temporary room permission behavior in a staging server after deployment.
+
+
+## Community hub move
+
+- The official Liebe support/community server is now the central home for testers, friends, existing members and new community members: https://discord.gg/q49NCGCmYJ
+- The private testing server is no longer intended to be the main community hub. Future updates, support, troubleshooting, bug reports, feature suggestions and community discussion should be centralised in the support server.
+- A ready-to-post announcement is included as `ANNOUNCEMENT.md`.
+
+
+## Log startup hotfix
+- Renamed the internal callbacks behind `/bot-log` and `/bot-update-log`. The slash-command names remain unchanged, but the Python method names no longer begin with the reserved `bot_` prefix that prevents discord.py Cog loading.
+- Updated the automatic release announcement version label so servers can receive the corrected release notice.

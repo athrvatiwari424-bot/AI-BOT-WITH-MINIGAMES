@@ -7,8 +7,8 @@ from discord import app_commands
 from discord.ext import commands
 
 DB = "bot_data.db"
-BOT_VERSION = "Liebe Bot V1.04"
-BOT_UPDATE_SUMMARY = "Hardened music search and voice playback; added the required voice/FFmpeg deployment setup; restricted destructive channel resets to Administrators; made AI replies strictly opt-in; and made startup fail clearly if a core extension cannot load."
+BOT_VERSION = "Liebe Bot V1.04 Community Final (LogFix)"
+BOT_UPDATE_SUMMARY = "Added selectable music search, supported playlist queueing, playback controls, personal temporary voice rooms, and a unified control panel; fixed reserved logging callback names; and included voice/FFmpeg deployment setup."
 GAME_COMMANDS = {
     "games", "moregames", "tictactoe", "connect4", "highlow", "profile", "achievements", "serverstats",
     "rockpaperscissors", "hangman", "wordscramble", "trivia", "emojidecode", "chess", "checkers",
@@ -180,7 +180,7 @@ class LoggingSystem(commands.Cog):
     @app_commands.guild_only()
     @app_commands.command(name="bot-log", description="Set the channel for bot-specific activity such as echo usage")
     @admin_only()
-    async def bot_log(self, interaction: discord.Interaction, channel: discord.TextChannel):
+    async def configure_bot_log(self, interaction: discord.Interaction, channel: discord.TextChannel):
         if not channel.permissions_for(interaction.guild.me).send_messages or not channel.permissions_for(interaction.guild.me).embed_links:
             return await interaction.response.send_message("I need Send Messages and Embed Links in that channel.", ephemeral=True)
         await self._save(interaction.guild_id, "bot_log", channel.id)
@@ -190,7 +190,7 @@ class LoggingSystem(commands.Cog):
     @app_commands.command(name="bot-update-log", description="Enable or disable automatic Liebe update posts in this mod-log channel")
     @app_commands.describe(enabled="Whether automatic bot update announcements should be enabled")
     @admin_only()
-    async def bot_update_log(self, interaction: discord.Interaction, enabled: bool = True):
+    async def configure_bot_update_log(self, interaction: discord.Interaction, enabled: bool = True):
         settings = await self._settings(interaction.guild_id)
         if not settings or not settings[1] or settings[1] != interaction.channel_id:
             return await interaction.response.send_message("Run `/bot-update-log` inside the channel configured with `/mod-log`.", ephemeral=True)

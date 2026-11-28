@@ -64,6 +64,7 @@ class ControlCenterView(discord.ui.View):
                 discord.SelectOption(label="Moderation", value="moderation", emoji="🛡️", description="Open management controls"),
                 discord.SelectOption(label="Templates & Backups", value="templates", emoji="📦", description="Create, copy, back up and restore server structure"),
                 discord.SelectOption(label="Music", value="music", emoji="🎵", description="Open the music controller"),
+                discord.SelectOption(label="My Voice Room", value="voice_rooms", emoji="🔊", description="Create and manage your personal temporary VC"),
                 discord.SelectOption(label="Logs", value="logs", emoji="📋", description="Configure message, moderation and bot logs"),
             ],
         )
@@ -128,6 +129,22 @@ class ControlCenterView(discord.ui.View):
             from music import MusicPanelView
             return await interaction.response.edit_message(embed=cog.build_panel_embed(guild), view=MusicPanelView(cog, guild.id))
 
+        if key == "voice_rooms":
+            cog = self.bot.get_cog("VoiceRoomsCog")
+            if not cog:
+                return await interaction.response.send_message("Temporary voice room system is not loaded.", ephemeral=True)
+            from voice_rooms import VoiceRoomPanel
+            embed = discord.Embed(
+                title="🔊 Liebe · My Voice Room",
+                description=(
+                    "Create your own temporary voice channel, then lock/unlock it, hide/show it, rename it, "
+                    "set a user limit or delete it. Rooms are automatically deleted when empty. "
+                    "Each member can own one room per server."
+                ),
+                color=discord.Color.blurple(),
+            )
+            return await interaction.response.edit_message(embed=embed, view=VoiceRoomPanel(cog))
+
         if key == "logs":
             embed = discord.Embed(title="📋 Liebe · Logs", description="Configure logging channels with the commands below. The bot needs View Channel, Send Messages and Embed Links in each destination.", color=discord.Color.blurple())
             embed.add_field(name="Message logs", value="`/message-log channel:`", inline=True)
@@ -146,7 +163,7 @@ class ControlPanelCog(commands.Cog):
     async def panel(self, interaction: discord.Interaction):
         embed = discord.Embed(
             title="Liebe · Control Center",
-            description="One place to navigate Liebe's systems. Choose Games, Cricket, Tickets, AI, Moderation, Templates & Backups, Music or Logs below. Sensitive actions still check the user's server permissions individually.",
+            description="One place to navigate Liebe's systems. Choose Games, Cricket, Tickets, AI, Moderation, Templates & Backups, Music, My Voice Room or Logs below. Sensitive actions still check the user's server permissions individually.",
             color=discord.Color.blurple(),
         )
         embed.set_footer(text="Liebe Bot V1.04")

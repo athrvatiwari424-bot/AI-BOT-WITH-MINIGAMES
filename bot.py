@@ -39,6 +39,7 @@ async def load_extensions():
         "moderation_extras",
         "cricket",
         "music",
+        "voice_rooms",
         "ai_chat",
         "conversational_moderation",
         "conversational_moderation_help",
