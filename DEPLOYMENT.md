@@ -44,3 +44,6 @@ The bot will not move from another active voice channel. Music queues are held i
 - Never commit `.env`, bot tokens, or Gemini API keys.
 - Python compilation passed during packaging. The logging Cog callback names were also checked for discord.py reserved prefixes (`bot_` / `cog_`), and the `/bot-log` and `/bot-update-log` slash command names are preserved. This environment had no network access, so I could not install the requirements or run a live Discord/voice test here. Verify the first Render deployment and test music in a private staging server before relying on it.
 - SQLite files are stored in the service working directory. Check your Render storage configuration if you need data to survive service replacement or filesystem resets.
+
+### Music playback diagnostics
+If a track cannot start, Liebe now sends the actual startup error instead of claiming playback has begun. The `/musicpanel` embed also shows the last playback error while idle. Check the Render logs for the corresponding `Could not resolve/start track` traceback.

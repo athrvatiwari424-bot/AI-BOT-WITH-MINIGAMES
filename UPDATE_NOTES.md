@@ -152,3 +152,11 @@ This update is based on the latest expanded-games v1.03 project.
 - Autocomplete uses short server-side tokens instead of truncating source URLs to Discord's 100-character choice-value limit.
 - Direct URLs are passed to yt-dlp's supported extractors rather than being restricted to YouTube links; actual availability still depends on the source and its access rules.
 - Provider failures are isolated and logged, so one source failing does not suppress results from the other.
+
+## Music playback state hotfix
+- Fixed false-positive playback acknowledgements: `/playmusic` now reports success only after the voice client enters the playing state.
+- Playback startup failures are logged with a traceback and returned to the requester instead of being silently swallowed.
+- The music panel now displays a playback-error state and the last startup error when no track is active.
+- Track resolution now falls back to the best available audio format URL when yt-dlp does not expose a top-level `url`.
+- Audio completion callbacks capture the active asyncio loop safely before scheduling queue advancement.
+- Invalid queued tracks are skipped with an explicit logged error; later queued tracks are still attempted.
