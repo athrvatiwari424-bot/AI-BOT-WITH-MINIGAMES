@@ -281,6 +281,7 @@ class MusicCog(commands.Cog):
         # server-side and send short opaque tokens back to the command.
         self.autocomplete_cache: dict[str, tuple[float, dict[str, Any]]] = {}
         self.autocomplete_queries: dict[str, tuple[float, str]] = {}
+        self.panel_tasks: dict[int, asyncio.Task] = {}
 
     @staticmethod
     def voice_stack_error() -> str | None:
@@ -297,7 +298,7 @@ class MusicCog(commands.Cog):
         return self.guild_states.setdefault(guild_id, {
             "queue": [], "current": None, "volume": 0.5, "loop": False,
             "started_at": None, "paused_at": None, "manual_restart": False,
-            "restart_seek": 0.0, "starting": False,
+            "restart_seek": 0.0, "starting": False, "last_error": None,
         })
 
     @staticmethod
@@ -339,6 +340,8 @@ class MusicCog(commands.Cog):
         embed.add_field(name="Queue", value=str(len(state["queue"])), inline=True)
         if current and current.get("thumbnail"):
             embed.set_thumbnail(url=current["thumbnail"])
+        if state.get("last_error"):
+            embed.add_field(name="Last playback error", value=str(state["last_error"])[:900], inline=False)
         embed.set_footer(text="/playmusic searches songs or adds a YouTube playlist. Controls are for listeners in Liebe's voice channel.")
         return embed
 
@@ -566,8 +569,15 @@ class MusicCog(commands.Cog):
             position = len(state["queue"])
             if not vc.is_playing() and not vc.is_paused() and state["current"] is None and not state["starting"]:
                 await self._start_next(guild)
+                if not vc.is_playing() and not vc.is_paused():
+                    detail = state.get("last_error") or "The voice client did not enter the playing state."
+                    await interaction.followup.send(
+                        f"⚠️ I queued the track, but playback did not start. **Reason:** `{str(detail)[:300]}`",
+                        ephemeral=True,
+                    )
+                    return
                 label = f" from **{discord.utils.escape_markdown(source_label[:80])}**" if source_label else ""
-                await interaction.followup.send(f"▶️ Added **{len(tracks)}** track(s){label}. Playback is starting.", ephemeral=True)
+                await interaction.followup.send(f"▶️ Now playing **{discord.utils.escape_markdown(state['current']['title'])}**{label}.", ephemeral=True)
             else:
                 label = f" from **{discord.utils.escape_markdown(source_label[:80])}**" if source_label else ""
                 await interaction.followup.send(f"➕ Added **{len(tracks)}** track(s){label} to the queue. Last new position: **{position}**.", ephemeral=True)
@@ -621,13 +631,14 @@ class MusicCog(commands.Cog):
     async def _start_next(self, guild: discord.Guild):
         state = self.get_guild_state(guild.id)
         if state["starting"]:
-            return
+            return False
         state["starting"] = True
         try:
             vc = guild.voice_client
             if not vc or not vc.is_connected():
                 state["current"] = None
-                return
+                state["last_error"] = "Liebe is not connected to a voice channel."
+                return False
             if state["loop"] and state["current"]:
                 track = state["current"]
             elif state["queue"]:
@@ -637,17 +648,25 @@ class MusicCog(commands.Cog):
                 state["current"] = None
                 state["started_at"] = None
                 state["paused_at"] = None
-                return
+                return False
             try:
                 await self._resolve_and_play(guild, track, 0.0)
-            except Exception:
+                if not vc.is_playing() and not vc.is_paused():
+                    raise RuntimeError("Discord voice client accepted the source but is not playing.")
+                state["last_error"] = None
+                return True
+            except Exception as error:
+                state["last_error"] = f"{type(error).__name__}: {error}"
                 log.exception("Could not resolve/start track %s in guild %s", track.get("title"), guild.id)
                 state["current"] = None
                 state["loop"] = False
                 state["started_at"] = None
                 state["paused_at"] = None
                 if state["queue"]:
+                    # Give the next queued track a chance, without reporting
+                    # the failed track as successfully started.
                     asyncio.create_task(self._start_next(guild))
+                return False
         finally:
             state["starting"] = False
 
@@ -788,6 +807,32 @@ class MusicCog(commands.Cog):
         if not interaction.guild:
             return await interaction.response.send_message("Use this command in a server.", ephemeral=True)
         await interaction.response.send_message(embed=self.build_panel_embed(interaction.guild), view=MusicPanelView(self, interaction.guild.id), ephemeral=False)
+        message = await interaction.original_response()
+        old_task = self.panel_tasks.get(interaction.guild.id)
+        if old_task and not old_task.done():
+            old_task.cancel()
+        self.panel_tasks[interaction.guild.id] = asyncio.create_task(
+            self._live_refresh_panel(interaction.guild.id, message)
+        )
+
+    async def _live_refresh_panel(self, guild_id: int, message: discord.Message):
+        try:
+            while True:
+                await asyncio.sleep(5)
+                guild = self.bot.get_guild(guild_id)
+                if guild is None:
+                    return
+                try:
+                    await message.edit(embed=self.build_panel_embed(guild))
+                except discord.NotFound:
+                    return
+                except discord.Forbidden:
+                    log.warning("Cannot refresh music panel in guild %s: missing message permissions", guild_id)
+                    return
+                except discord.HTTPException as error:
+                    log.debug("Music panel refresh failed in guild %s: %s", guild_id, error)
+        except asyncio.CancelledError:
+            return
 
 
 async def setup(bot: commands.Bot):
