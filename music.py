@@ -10,6 +10,7 @@ import asyncio
 import logging
 import shutil
 import time
+import uuid
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
@@ -41,6 +42,8 @@ PLAYLIST_OPTIONS = {
 FFMPEG_RECONNECT = "-reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5"
 MAX_QUEUE = 100
 MAX_SEARCH_RESULTS = 10
+AUTOCOMPLETE_TIMEOUT = 2.35
+AUTOCOMPLETE_CACHE_SECONDS = 600
 MAX_PLAYLIST_TRACKS = 50
 VOLUME_MAX = 1.0
 
@@ -274,6 +277,10 @@ class MusicCog(commands.Cog):
         self.bot = bot
         self.guild_states: dict[int, dict[str, Any]] = {}
         self.guild_locks: dict[int, asyncio.Lock] = {}
+        # Discord autocomplete values are limited to 100 characters. Keep full URLs
+        # server-side and send short opaque tokens back to the command.
+        self.autocomplete_cache: dict[str, tuple[float, dict[str, Any]]] = {}
+        self.autocomplete_queries: dict[str, tuple[float, str]] = {}
 
     @staticmethod
     def voice_stack_error() -> str | None:
@@ -351,30 +358,99 @@ class MusicCog(commands.Cog):
         track["stream_url"] = info.get("url")
         return track if track["stream_url"] else None
 
-    async def search_tracks(self, query: str) -> list[dict[str, Any]]:
-        search = query.strip()
-        if not search:
-            return []
-        target = search if search.startswith(("https://", "http://")) else f"ytsearch{MAX_SEARCH_RESULTS}:{search}"
-        def extract():
-            with yt_dlp.YoutubeDL(YDL_OPTIONS) as ydl:
-                return ydl.extract_info(target, download=False)
-        info = await asyncio.to_thread(extract)
+    @staticmethod
+    def _extract_search_provider(target: str) -> list[dict[str, Any]]:
+        # Flat extraction avoids resolving every media stream just to display
+        # suggestions. The selected webpage URL is fully resolved at playback.
+        options = {
+            "quiet": True, "no_warnings": True, "ignoreerrors": True,
+            "noplaylist": True, "extract_flat": True, "socket_timeout": 4,
+            "skip_download": True,
+        }
+        with yt_dlp.YoutubeDL(options) as ydl:
+            info = ydl.extract_info(target, download=False)
         if not info:
             return []
         entries = info.get("entries") if isinstance(info, dict) else None
         if entries is None:
             entries = [info]
-        tracks = []
+        found = []
         for entry in entries:
             if not entry:
                 continue
             track = _metadata_track(entry)
             if track:
-                tracks.append(track)
-            if len(tracks) >= MAX_SEARCH_RESULTS:
+                found.append(track)
+            if len(found) >= MAX_SEARCH_RESULTS:
                 break
-        return tracks
+        return found
+
+    async def search_tracks(self, query: str) -> list[dict[str, Any]]:
+        search = query.strip()
+        if not search:
+            return []
+        if search.startswith(("https://", "http://")):
+            # Pass through any URL supported by yt-dlp (YouTube, SoundCloud,
+            # Bandcamp and other extractors), not just YouTube links.
+            def extract_url():
+                with yt_dlp.YoutubeDL(YDL_OPTIONS) as ydl:
+                    return ydl.extract_info(search, download=False)
+            info = await asyncio.to_thread(extract_url)
+            if not info:
+                return []
+            entries = info.get("entries") if isinstance(info, dict) else None
+            if entries is None:
+                entries = [info]
+            tracks = []
+            for entry in entries:
+                if entry:
+                    track = _metadata_track(entry)
+                    if track:
+                        tracks.append(track)
+                if len(tracks) >= MAX_SEARCH_RESULTS:
+                    break
+            return tracks
+
+        # Search more than one catalogue. Each provider is isolated so a
+        # failure or block at one source does not suppress the other source.
+        targets = [f"ytsearch{MAX_SEARCH_RESULTS}:{search}", f"scsearch{MAX_SEARCH_RESULTS}:{search}"]
+        results = await asyncio.gather(
+            *(asyncio.to_thread(self._extract_search_provider, target) for target in targets),
+            return_exceptions=True,
+        )
+        merged: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        for result in results:
+            if isinstance(result, Exception):
+                log.debug("A music search provider failed for %r: %s", search, result)
+                continue
+            for track in result:
+                url = track.get("webpage_url")
+                if url and url not in seen:
+                    seen.add(url)
+                    merged.append(track)
+        return merged[:MAX_SEARCH_RESULTS * 2]
+
+    def _purge_autocomplete_cache(self) -> None:
+        now = time.monotonic()
+        for key, (stamp, _) in list(self.autocomplete_cache.items()):
+            if now - stamp > AUTOCOMPLETE_CACHE_SECONDS:
+                self.autocomplete_cache.pop(key, None)
+        for key, (stamp, _) in list(self.autocomplete_queries.items()):
+            if now - stamp > AUTOCOMPLETE_CACHE_SECONDS:
+                self.autocomplete_queries.pop(key, None)
+
+    def _cache_autocomplete_item(self, item: dict[str, Any]) -> str:
+        self._purge_autocomplete_cache()
+        token = uuid.uuid4().hex
+        self.autocomplete_cache[token] = (time.monotonic(), dict(item))
+        return token
+
+    def _cache_autocomplete_query(self, query: str) -> str:
+        self._purge_autocomplete_cache()
+        token = uuid.uuid4().hex
+        self.autocomplete_queries[token] = (time.monotonic(), query)
+        return token
 
     async def extract_playlist(self, url: str) -> tuple[str, list[dict[str, Any]]]:
         def extract():
@@ -575,16 +651,31 @@ class MusicCog(commands.Cog):
                     return await interaction.followup.send("I couldn't read any playable tracks from that playlist. Check that it is public or unlisted and try again.", ephemeral=True)
                 await self.enqueue_tracks(interaction, tracks, already_deferred=True, source_label=title)
                 return
-            # A URL selected from Discord autocomplete is already the exact
-            # requested result. Resolve it directly instead of showing a
-            # second, redundant result picker.
+            # Native autocomplete sends opaque tokens so long SoundCloud and
+            # YouTube URLs are never truncated by Discord's 100-char value cap.
+            if song.startswith("liebe-track:"):
+                cached = self.autocomplete_cache.get(song.split(":", 1)[1])
+                if not cached or time.monotonic() - cached[0] > AUTOCOMPLETE_CACHE_SECONDS:
+                    return await interaction.followup.send("That suggestion expired. Run /playmusic again and select a fresh result.", ephemeral=True)
+                await self.enqueue_tracks(interaction, [cached[1]], already_deferred=True)
+                return
+            if song.startswith("liebe-url:"):
+                cached_url = self.autocomplete_queries.get(song.split(":", 1)[1])
+                if not cached_url or time.monotonic() - cached_url[0] > AUTOCOMPLETE_CACHE_SECONDS:
+                    return await interaction.followup.send("That URL suggestion expired. Paste the URL again.", ephemeral=True)
+                song = cached_url[1]
+            if song.startswith("liebe-search:"):
+                cached_query = self.autocomplete_queries.get(song.split(":", 1)[1])
+                if not cached_query or time.monotonic() - cached_query[0] > AUTOCOMPLETE_CACHE_SECONDS:
+                    return await interaction.followup.send("That search suggestion expired. Run /playmusic again.", ephemeral=True)
+                song = cached_query[1]
             if song.strip().startswith(("https://", "http://")):
                 selected = await asyncio.wait_for(self.search_tracks(song.strip()), timeout=30)
                 if not selected:
-                    return await interaction.followup.send("That selected track is no longer available. Search again for another result.", ephemeral=True)
+                    return await interaction.followup.send("I couldn't read that URL. Try a public URL from YouTube, SoundCloud, Bandcamp or another yt-dlp-supported source.", ephemeral=True)
                 await self.enqueue_tracks(interaction, selected[:1], already_deferred=True)
                 return
-            tracks = await asyncio.wait_for(self.search_tracks(song), timeout=30)
+            tracks = await asyncio.wait_for(self.search_tracks(song), timeout=35)
         except asyncio.TimeoutError:
             return await interaction.followup.send("That search took too long. Try again with a shorter query.", ephemeral=True)
         except Exception:
@@ -600,29 +691,41 @@ class MusicCog(commands.Cog):
     async def play_music_autocomplete(
         self, interaction: discord.Interaction, current: str
     ) -> list[app_commands.Choice[str]]:
-        """Show live YouTube matches in Discord's native slash autocomplete."""
+        """Return multi-source matches, with a non-empty fallback search choice."""
         query = (current or "").strip()
-        if len(query) < 2 or _is_playlist_url(query):
+        if not query:
             return []
-        try:
-            # Discord autocomplete has a short response deadline. Keep this
-            # bounded and fail closed to an empty suggestion list.
-            tracks = await asyncio.wait_for(self.search_tracks(query), timeout=2.1)
-        except Exception:
-            log.debug("Music autocomplete search failed or timed out", exc_info=True)
-            return []
+        if query.startswith(("https://", "http://")):
+            # Use an opaque token because Discord choice values are capped at
+            # 100 characters while playlist URLs can be much longer.
+            token = self._cache_autocomplete_query(query)
+            host = urlparse(query).hostname or "music link"
+            return [app_commands.Choice(name=("Use URL from " + host)[:100], value=f"liebe-url:{token}")]
+        if len(query) < 2:
+            return [app_commands.Choice(name=f"Search for '{query}'", value=query)]
+
         choices: list[app_commands.Choice[str]] = []
-        seen: set[str] = set()
-        for track in tracks[:MAX_SEARCH_RESULTS]:
-            url = str(track.get("webpage_url") or "")
-            if not url or url in seen:
-                continue
-            seen.add(url)
+        # Keep autocomplete inside Discord's short deadline. If external search
+        # providers are slow, always return a usable manual-search option.
+        try:
+            tracks = await asyncio.wait_for(self.search_tracks(query), timeout=AUTOCOMPLETE_TIMEOUT)
+        except Exception as error:
+            log.info("Autocomplete providers unavailable for %r: %s", query, error)
+            tracks = []
+
+        for track in tracks[:24]:
+            token = self._cache_autocomplete_item(track)
             title = str(track.get("title") or "Unknown track")
             duration = str(track.get("duration_str") or "")
-            label = f"{title} · {duration}" if duration else title
-            choices.append(app_commands.Choice(name=label[:100], value=url[:100]))
-        return choices
+            source = urlparse(str(track.get("webpage_url") or "")).hostname or "music"
+            label = f"{title} · {duration} · {source}" if duration else f"{title} · {source}"
+            choices.append(app_commands.Choice(name=label[:100], value=f"liebe-track:{token}"))
+
+        # Always give users a route forward even if both providers time out or
+        # block the host. The command then opens its normal selectable results.
+        token = self._cache_autocomplete_query(query)
+        choices.append(app_commands.Choice(name=f"Search all sources for: {query}"[:100], value=f"liebe-search:{token}"))
+        return choices[:25]
 
     @app_commands.guild_only()
     @app_commands.command(name="joinmusic", description="Join your current voice channel if it is not already busy elsewhere.")

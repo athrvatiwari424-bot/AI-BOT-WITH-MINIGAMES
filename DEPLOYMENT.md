@@ -25,9 +25,10 @@ The bot needs the permissions relevant to the features you enable. For music, gr
 ## Music usage
 
 1. Join a voice channel.
-2. Run `/playmusic` and enter a song title or supported video URL.
-3. Choose one of the search results. Liebe joins your voice channel and starts playback.
-4. Use `/musicpanel` or `/panel` → Music for pause/resume, rewind 10 seconds, skip, stop, loop, queue, clear queue and volume (up to 100%). A YouTube playlist URL adds up to 50 tracks to the queue.
+2. Run `/playmusic` and enter a song title or supported source URL.
+3. Autocomplete searches YouTube and SoundCloud. If providers are slow, select the always-available `Search all sources for...` option to open the regular result picker.
+4. Choose a result. Liebe joins your voice channel and starts playback.
+4. Use `/musicpanel` or `/panel` → Music for pause/resume, rewind 10 seconds, skip, stop, loop, queue, clear queue and volume (up to 100%). A supported YouTube playlist URL adds up to 50 tracks to the queue. Direct links are handled by yt-dlp-supported extractors where available; Spotify links are not a guaranteed playable source.
 
 The bot will not move from another active voice channel. Music queues are held in memory and are cleared when the bot restarts. Provider availability and stream extraction can change, so no third-party source can be guaranteed to work for every track.
 

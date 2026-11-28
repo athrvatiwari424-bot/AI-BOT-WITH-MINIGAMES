@@ -144,3 +144,11 @@ This update is based on the latest expanded-games v1.03 project.
 - Selecting an autocomplete result and submitting the command queues that exact selected track and starts playback automatically; it does not show a second result picker.
 - Manually typed search text still opens the interactive result selector, and supported YouTube playlist URLs still use playlist queue handling.
 - Autocomplete searches are time-bounded to avoid hanging Discord's short autocomplete response window; if the source is slow or unavailable, suggestions may temporarily be empty.
+
+
+## Music search reliability hotfix
+- Native autocomplete now searches YouTube and SoundCloud in parallel using flat metadata extraction instead of resolving every audio stream while the user is typing.
+- Added a persistent fallback autocomplete option (`Search all sources for...`) so a slow or blocked provider does not leave Discord showing zero choices. Selecting it opens the normal result picker.
+- Autocomplete uses short server-side tokens instead of truncating source URLs to Discord's 100-character choice-value limit.
+- Direct URLs are passed to yt-dlp's supported extractors rather than being restricted to YouTube links; actual availability still depends on the source and its access rules.
+- Provider failures are isolated and logged, so one source failing does not suppress results from the other.
