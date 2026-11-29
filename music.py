@@ -323,7 +323,9 @@ class MusicCog(commands.Cog):
         state = self.get_guild_state(guild.id)
         vc = guild.voice_client
         current = state["current"]
-        if current and vc and (vc.is_playing() or vc.is_paused()):
+        if current and state.get("starting"):
+            status, now_playing, duration, progress = "⏳ Resolving audio", f"**{current.get('title', 'Unknown track')}**", current.get("duration_str", "—"), "Starting…"
+        elif current and vc and (vc.is_playing() or vc.is_paused()):
             status = "⏸️ Paused" if vc.is_paused() else "▶️ Playing"
             now_playing = f"**[{current['title']}]({current['webpage_url']})**" if current.get("webpage_url") else f"**{current['title']}**"
             duration = current["duration_str"]
@@ -338,6 +340,7 @@ class MusicCog(commands.Cog):
         embed.add_field(name="Volume", value=f"{int(state['volume'] * 100)}%", inline=True)
         embed.add_field(name="Loop current track", value="On" if state["loop"] else "Off", inline=True)
         embed.add_field(name="Queue", value=str(len(state["queue"])), inline=True)
+        embed.add_field(name="Voice connection", value=(f"Connected: {vc.channel.mention}" if vc and vc.is_connected() and vc.channel else "Not connected"), inline=False)
         if current and current.get("thumbnail"):
             embed.set_thumbnail(url=current["thumbnail"])
         if state.get("last_error"):
@@ -359,6 +362,7 @@ class MusicCog(commands.Cog):
         with yt_dlp.YoutubeDL(options) as ydl:
             info = ydl.extract_info(url, download=False)
         if not info:
+            log.error("Music: yt-dlp returned empty metadata for URL %s", url)
             return None
         if info.get("entries") is not None:
             info = next((entry for entry in info["entries"] if entry), None)
@@ -388,7 +392,7 @@ class MusicCog(commands.Cog):
                 ), reverse=True)
                 stream_url = playable[0].get("url")
         if not stream_url:
-            log.warning(
+            log.error(
                 "yt-dlp returned no playable audio URL for %s (extractor=%s, formats=%s)",
                 url, info.get("extractor_key"), len(info.get("formats") or []),
             )
@@ -562,6 +566,7 @@ class MusicCog(commands.Cog):
                 state["started_at"] = None
                 state["paused_at"] = None
                 state["loop"] = False
+            log.warning("Music: enqueue request guild=%s requester=%s tracks=%s voice_channel=%s", guild.id, interaction.user.id, len(tracks), vc.channel.id if vc.channel else None)
             for track in tracks:
                 item = dict(track)
                 item["requester"] = interaction.user.id
@@ -587,7 +592,8 @@ class MusicCog(commands.Cog):
         url = track.get("webpage_url")
         if not url:
             raise ValueError("Track has no source URL")
-        refreshed = await asyncio.wait_for(asyncio.to_thread(self._extract_single, url), timeout=25)
+        log.warning("Music: resolving track title=%r url=%s", track.get("title"), url)
+        refreshed = await asyncio.wait_for(asyncio.to_thread(self._extract_single, url), timeout=35)
         if not refreshed:
             raise ValueError("Source did not return a playable audio stream")
         track.update(refreshed)
@@ -596,8 +602,9 @@ class MusicCog(commands.Cog):
         before = FFMPEG_RECONNECT
         if seek_seconds > 0:
             before = f"-ss {seek_seconds:.2f} {before}"
+        log.warning("Music: creating FFmpeg source guild=%s title=%r stream_host=%s seek=%.1f", guild.id, track.get("title"), urlparse(track["stream_url"]).hostname, seek_seconds)
         source = discord.PCMVolumeTransformer(
-            discord.FFmpegPCMAudio(track["stream_url"], before_options=before, options="-vn"),
+            discord.FFmpegPCMAudio(track["stream_url"], before_options=before, options="-loglevel warning -vn"),
             volume=state["volume"],
         )
         vc = guild.voice_client
@@ -608,7 +615,8 @@ class MusicCog(commands.Cog):
 
         def after_playing(error: Exception | None):
             if error:
-                log.warning("Playback ended with an audio error in guild %s: %s", guild.id, error)
+                state["last_error"] = f"Audio player error: {error}"
+                log.error("Music: FFmpeg/voice audio thread failed in guild %s: %s", guild.id, error)
             def schedule_next():
                 if state.get("manual_restart"):
                     target = float(state.get("restart_seek", 0.0))
@@ -627,6 +635,7 @@ class MusicCog(commands.Cog):
                 log.debug("Event loop closed while advancing music in guild %s", guild.id)
 
         vc.play(source, after=after_playing)
+        log.warning("Music: Discord voice player started guild=%s title=%r playing=%s paused=%s", guild.id, track.get("title"), vc.is_playing(), vc.is_paused())
 
     async def _start_next(self, guild: discord.Guild):
         state = self.get_guild_state(guild.id)
@@ -657,7 +666,7 @@ class MusicCog(commands.Cog):
                 return True
             except Exception as error:
                 state["last_error"] = f"{type(error).__name__}: {error}"
-                log.exception("Could not resolve/start track %s in guild %s", track.get("title"), guild.id)
+                log.exception("Music: track start failed guild=%s title=%r", guild.id, track.get("title"))
                 state["current"] = None
                 state["loop"] = False
                 state["started_at"] = None
@@ -692,10 +701,14 @@ class MusicCog(commands.Cog):
     @app_commands.command(name="playmusic", description="Search songs with live suggestions or add a YouTube playlist.")
     @app_commands.describe(song="Song name, supported video URL, or YouTube playlist URL")
     async def play_music(self, interaction: discord.Interaction, song: str):
+        log.warning("Music: /playmusic command received guild=%s user=%s", interaction.guild_id, interaction.user.id)
         if not self.get_user_voice_channel(interaction):
+            log.warning("Music: request rejected because requester is not in voice (guild=%s user=%s)", interaction.guild_id, interaction.user.id)
             return await interaction.response.send_message("Join a voice channel first, then search for music.", ephemeral=True)
         voice_error = self.voice_stack_error()
+        log.warning("Music: /playmusic invoked guild=%s user=%s query=%r ffmpeg=%s", interaction.guild_id, interaction.user.id, song, shutil.which("ffmpeg"))
         if voice_error:
+            log.error("Music: voice stack unavailable: %s", voice_error)
             return await interaction.response.send_message(f"Music playback is not ready: {voice_error} Deploy the included Docker setup and check the host logs.", ephemeral=True)
         await interaction.response.defer(ephemeral=True, thinking=True)
         try:

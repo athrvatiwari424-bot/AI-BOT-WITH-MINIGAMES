@@ -159,3 +159,16 @@ This update is based on the latest expanded-games v1.03 project.
 - Upgraded yt-dlp dependency to the current supported release line and installed its default extras, including yt-dlp-ejs.
 - Improved media URL selection when yt-dlp returns formats without a top-level URL.
 - Added diagnostic logging when no audio-capable stream is returned.
+
+
+## Message logging and music diagnostics hotfix
+
+- Message-log is now delete-only to prevent edit events from flooding the configured log channel.
+- Bot-authored messages are excluded from the message cache and deleted-message log.
+- Deleted-message entries are compact: author, channel mention/link, deleted text, sent time, and attachment links.
+- Duplicate delete events are suppressed in memory.
+- Music command, voice connection, track resolution, FFmpeg startup, and audio-thread failures now emit explicit Render log entries.
+- Music panel now displays voice connection state and an audio-resolving state.
+- Playback errors are retained in the panel for diagnosis.
+
+Live playback still requires a deployment test on the actual Render service and Discord voice channel.
