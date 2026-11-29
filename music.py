@@ -88,6 +88,7 @@ def _metadata_track(info: dict[str, Any]) -> dict[str, Any] | None:
         # Some extractors require the same HTTP headers used during extraction
         # when FFmpeg opens the signed media URL (notably User-Agent/Referer).
         "http_headers": dict(info.get("http_headers") or {}),
+        "source": str(info.get("extractor_key") or info.get("ie_key") or urlparse(page_url).hostname or "music"),
     }
 
 
@@ -317,11 +318,12 @@ class MusicCog(commands.Cog):
         self.bot = bot
         self.guild_states: dict[int, dict[str, Any]] = {}
         self.guild_locks: dict[int, asyncio.Lock] = {}
-        # Discord autocomplete values are limited to 100 characters. Keep full URLs
-        # server-side and send short opaque tokens back to the command.
+        # External provider searches are intentionally not run during Discord
+        # autocomplete: Discord's interaction deadline is too short for yt-dlp.
         self.autocomplete_cache: dict[str, tuple[float, dict[str, Any]]] = {}
         self.autocomplete_queries: dict[str, tuple[float, str]] = {}
         self.panel_tasks: dict[int, asyncio.Task] = {}
+        self.panel_messages: dict[int, discord.Message] = {}
 
     @staticmethod
     def voice_stack_error() -> str | None:
@@ -512,7 +514,10 @@ class MusicCog(commands.Cog):
         # YouTube Music's Songs section avoids generic video search results
         # (films, trailers, compilations). SoundCloud is an independent fallback.
         youtube_music_url = f"https://music.youtube.com/search?q={quote_plus(search)}#songs"
-        targets = [youtube_music_url, f"scsearch{MAX_SEARCH_RESULTS}:{search}"]
+        # SoundCloud first: YouTube frequently returns anti-bot challenges from
+        # cloud hosts. Keep YouTube Music as a secondary catalogue, never as the
+        # only source. Provider identity is displayed in the picker.
+        targets = [f"scsearch{MAX_SEARCH_RESULTS}:{search}", youtube_music_url]
         results = await asyncio.gather(
             *(asyncio.to_thread(self._extract_search_provider, target) for target in targets),
             return_exceptions=True,
@@ -645,9 +650,11 @@ class MusicCog(commands.Cog):
                         ephemeral=True,
                     )
                     return
+                await self.ensure_auto_panel(interaction)
                 label = f" from **{discord.utils.escape_markdown(source_label[:80])}**" if source_label else ""
                 await interaction.followup.send(f"▶️ Now playing **{discord.utils.escape_markdown(state['current']['title'])}**{label}.", ephemeral=True)
             else:
+                await self.ensure_auto_panel(interaction)
                 label = f" from **{discord.utils.escape_markdown(source_label[:80])}**" if source_label else ""
                 await interaction.followup.send(f"➕ Added **{len(tracks)}** track(s){label} to the queue. Last new position: **{position}**.", ephemeral=True)
 
@@ -826,7 +833,10 @@ class MusicCog(commands.Cog):
             return await interaction.followup.send("I couldn't search that track. The source may be unavailable; try another search or URL.", ephemeral=True)
         if not tracks:
             return await interaction.followup.send("No playable results found for that search.", ephemeral=True)
-        lines = [f"**{i}.** {track['title']} · `{track['duration_str']}`" for i, track in enumerate(tracks, 1)]
+        lines = [
+            f"**{i}.** {discord.utils.escape_markdown(track['title'])} · `{track['duration_str']}` · `{str(track.get('source') or urlparse(track.get('webpage_url', '')).hostname or 'music')[:24]}`"
+            for i, track in enumerate(tracks, 1)
+        ]
         view = MusicSearchView(self, interaction.user.id, interaction.guild_id, tracks)
         await interaction.followup.send(embed=discord.Embed(title="🔎 Choose a song", description="\n".join(lines), color=discord.Color.blurple()), view=view, ephemeral=True)
 
@@ -834,42 +844,24 @@ class MusicCog(commands.Cog):
     async def play_music_autocomplete(
         self, interaction: discord.Interaction, current: str
     ) -> list[app_commands.Choice[str]]:
-        """Return multi-source matches, with a non-empty fallback search choice."""
+        """Return immediately; provider searches run after command defer.
+
+        Discord autocomplete interactions expire quickly (the observed 10062
+        Unknown interaction). Never perform network/yt-dlp work in this hook.
+        """
         query = (current or "").strip()
         if not query:
             return []
-        if query.startswith(("https://", "http://")):
-            # Use an opaque token because Discord choice values are capped at
-            # 100 characters while playlist URLs can be much longer.
-            token = self._cache_autocomplete_query(query)
-            host = urlparse(query).hostname or "music link"
-            return [app_commands.Choice(name=("Use URL from " + host)[:100], value=f"liebe-url:{token}")]
-        if len(query) < 2:
-            return [app_commands.Choice(name=f"Search for '{query}'", value=query)]
-
-        choices: list[app_commands.Choice[str]] = []
-        # Keep autocomplete inside Discord's short deadline. If external search
-        # providers are slow, always return a usable manual-search option.
-        try:
-            tracks = await asyncio.wait_for(self.search_tracks(query), timeout=AUTOCOMPLETE_TIMEOUT)
-        except Exception as error:
-            log.warning("Music: autocomplete search failed query=%r error_type=%s error=%r",
-                        query, type(error).__name__, error)
-            tracks = []
-
-        for track in tracks[:24]:
-            token = self._cache_autocomplete_item(track)
-            title = str(track.get("title") or "Unknown track")
-            duration = str(track.get("duration_str") or "")
-            source = urlparse(str(track.get("webpage_url") or "")).hostname or "music"
-            label = f"{title} · {duration} · {source}" if duration else f"{title} · {source}"
-            choices.append(app_commands.Choice(name=label[:100], value=f"liebe-track:{token}"))
-
-        # Always give users a route forward even if both providers time out or
-        # block the host. The command then opens its normal selectable results.
-        token = self._cache_autocomplete_query(query)
-        choices.append(app_commands.Choice(name=f"Search all sources for: {query}"[:100], value=f"liebe-search:{token}"))
-        return choices[:25]
+        if len(query) > 100 and query.startswith(("https://", "http://")):
+            token = uuid.uuid4().hex
+            self._purge_autocomplete_cache()
+            self.autocomplete_queries[token] = (time.monotonic(), query)
+            value = f"liebe-url:{token}"
+            label = f"Use URL from {urlparse(query).hostname or 'music link'}"
+        else:
+            value = query
+            label = f"Search songs for: {query}"
+        return [app_commands.Choice(name=label[:100], value=value[:100])]
 
     @app_commands.guild_only()
     @app_commands.command(name="music-test", description="Play a short test tone to check Discord voice audio.")
@@ -931,6 +923,35 @@ class MusicCog(commands.Cog):
         except (discord.Forbidden, discord.HTTPException):
             await interaction.response.send_message("I couldn't join that channel. Check my permissions and try again.", ephemeral=True)
 
+    async def ensure_auto_panel(self, interaction: discord.Interaction) -> None:
+        """Create/update one public panel in the channel where music was requested."""
+        guild = interaction.guild
+        channel = interaction.channel
+        if not guild or channel is None or not hasattr(channel, "send"):
+            return
+        embed = self.build_panel_embed(guild)
+        message = self.panel_messages.get(guild.id)
+        if message is not None:
+            try:
+                await message.edit(embed=embed, view=MusicPanelView(self, guild.id))
+                return
+            except (discord.NotFound, discord.Forbidden, discord.HTTPException):
+                self.panel_messages.pop(guild.id, None)
+        try:
+            message = await channel.send(embed=embed, view=MusicPanelView(self, guild.id))
+            self.panel_messages[guild.id] = message
+            old_task = self.panel_tasks.get(guild.id)
+            if old_task and not old_task.done():
+                old_task.cancel()
+            self.panel_tasks[guild.id] = asyncio.create_task(
+                self._live_refresh_panel(guild.id, message)
+            )
+            log.info("Music: automatic panel created guild=%s channel=%s message=%s",
+                     guild.id, channel.id, message.id)
+        except (discord.Forbidden, discord.HTTPException) as error:
+            log.warning("Music: could not create automatic panel guild=%s channel=%s: %s",
+                        guild.id, getattr(channel, "id", None), error)
+
     @app_commands.guild_only()
     @app_commands.command(name="musicpanel", description="Open Liebe's interactive music controls.")
     async def music_panel(self, interaction: discord.Interaction):
@@ -938,6 +959,7 @@ class MusicCog(commands.Cog):
             return await interaction.response.send_message("Use this command in a server.", ephemeral=True)
         await interaction.response.send_message(embed=self.build_panel_embed(interaction.guild), view=MusicPanelView(self, interaction.guild.id), ephemeral=False)
         message = await interaction.original_response()
+        self.panel_messages[interaction.guild.id] = message
         old_task = self.panel_tasks.get(interaction.guild.id)
         if old_task and not old_task.done():
             old_task.cancel()
@@ -955,6 +977,7 @@ class MusicCog(commands.Cog):
                 try:
                     await message.edit(embed=self.build_panel_embed(guild))
                 except discord.NotFound:
+                    self.panel_messages.pop(guild_id, None)
                     return
                 except discord.Forbidden:
                     log.warning("Cannot refresh music panel in guild %s: missing message permissions", guild_id)
