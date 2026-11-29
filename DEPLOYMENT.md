@@ -49,3 +49,6 @@ The bot will not move from another active voice channel. Music queues are held i
 ## YouTube music playback dependency (important)
 
 Use the **Docker** runtime on Render so the included Dockerfile is used. It installs FFmpeg, Opus, and Deno. `requirements.txt` installs `yt-dlp[default]`, which includes the matching `yt-dlp-ejs` challenge scripts needed for current YouTube extraction. A native Python runtime that ignores this Dockerfile will not receive Deno from this setup.
+
+
+Music search note: results are sourced from YouTube Music Songs and SoundCloud, and long/unknown-duration results are filtered (15-minute maximum). YouTube may still block server-side playback with an authentication/anti-bot challenge; use an available SoundCloud or other supported public source in that case.

@@ -12,7 +12,7 @@ import shutil
 import time
 import uuid
 from typing import Any
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, quote_plus, urlparse
 
 import discord
 import yt_dlp
@@ -45,6 +45,7 @@ MAX_SEARCH_RESULTS = 10
 AUTOCOMPLETE_TIMEOUT = 2.35
 AUTOCOMPLETE_CACHE_SECONDS = 600
 MAX_PLAYLIST_TRACKS = 50
+MAX_TRACK_DURATION_SECONDS = 15 * 60  # Reject long-form videos/movies from song search
 VOLUME_MAX = 1.0
 
 
@@ -368,6 +369,9 @@ class MusicCog(commands.Cog):
             info = next((entry for entry in info["entries"] if entry), None)
         if not info:
             return None
+        duration = info.get("duration")
+        if duration is None or float(duration) <= 0 or float(duration) > MAX_TRACK_DURATION_SECONDS:
+            raise ValueError("This result is not a song-length track (maximum 15 minutes). Search for the song version instead of a full video.")
         track = _metadata_track(info)
         if not track:
             return None
@@ -420,6 +424,11 @@ class MusicCog(commands.Cog):
         for entry in entries:
             if not entry:
                 continue
+            duration = entry.get("duration")
+            # Search results are song-only: skip unknown-length videos and
+            # long-form uploads such as films, compilations and livestreams.
+            if duration is None or float(duration) <= 0 or float(duration) > MAX_TRACK_DURATION_SECONDS:
+                continue
             track = _metadata_track(entry)
             if track:
                 found.append(track)
@@ -446,6 +455,9 @@ class MusicCog(commands.Cog):
             tracks = []
             for entry in entries:
                 if entry:
+                    duration = entry.get("duration")
+                    if duration is None or float(duration) <= 0 or float(duration) > MAX_TRACK_DURATION_SECONDS:
+                        continue
                     track = _metadata_track(entry)
                     if track:
                         tracks.append(track)
@@ -455,7 +467,10 @@ class MusicCog(commands.Cog):
 
         # Search more than one catalogue. Each provider is isolated so a
         # failure or block at one source does not suppress the other source.
-        targets = [f"ytsearch{MAX_SEARCH_RESULTS}:{search}", f"scsearch{MAX_SEARCH_RESULTS}:{search}"]
+        # YouTube Music's Songs section avoids generic video search results
+        # (films, trailers, compilations). SoundCloud is an independent fallback.
+        youtube_music_url = f"https://music.youtube.com/search?q={quote_plus(search)}#songs"
+        targets = [youtube_music_url, f"scsearch{MAX_SEARCH_RESULTS}:{search}"]
         results = await asyncio.gather(
             *(asyncio.to_thread(self._extract_search_provider, target) for target in targets),
             return_exceptions=True,
@@ -505,6 +520,9 @@ class MusicCog(commands.Cog):
         tracks = []
         for entry in (info.get("entries") or [])[:MAX_PLAYLIST_TRACKS]:
             if not entry:
+                continue
+            duration = entry.get("duration")
+            if duration is None or float(duration) <= 0 or float(duration) > MAX_TRACK_DURATION_SECONDS:
                 continue
             track = _metadata_track(entry)
             if track:
@@ -576,8 +594,12 @@ class MusicCog(commands.Cog):
                 await self._start_next(guild)
                 if not vc.is_playing() and not vc.is_paused():
                     detail = state.get("last_error") or "The voice client did not enter the playing state."
+                    detail_text = str(detail)
+                    if "sign in to confirm" in detail_text.lower() or "login_required" in detail_text.lower():
+                        detail_text = ("YouTube refused playback from the bot's server (anti-bot/login challenge). "
+                                       "This is a YouTube-side restriction, not a Discord voice bug. Try a SoundCloud result or another supported source.")
                     await interaction.followup.send(
-                        f"⚠️ I queued the track, but playback did not start. **Reason:** `{str(detail)[:300]}`",
+                        f"⚠️ I found the track, but its source refused playback. **Reason:** `{detail_text[:300]}`",
                         ephemeral=True,
                     )
                     return
@@ -698,8 +720,8 @@ class MusicCog(commands.Cog):
                 await self._start_next(guild)
 
     @app_commands.guild_only()
-    @app_commands.command(name="playmusic", description="Search songs with live suggestions or add a YouTube playlist.")
-    @app_commands.describe(song="Song name, supported video URL, or YouTube playlist URL")
+    @app_commands.command(name="playmusic", description="Search song-only results or add a supported playlist.")
+    @app_commands.describe(song="Song name, song URL (max 15 minutes), or YouTube playlist URL")
     async def play_music(self, interaction: discord.Interaction, song: str):
         log.warning("Music: /playmusic command received guild=%s user=%s", interaction.guild_id, interaction.user.id)
         if not self.get_user_voice_channel(interaction):
@@ -739,7 +761,7 @@ class MusicCog(commands.Cog):
             if song.strip().startswith(("https://", "http://")):
                 selected = await asyncio.wait_for(self.search_tracks(song.strip()), timeout=30)
                 if not selected:
-                    return await interaction.followup.send("I couldn't read that URL. Try a public URL from YouTube, SoundCloud, Bandcamp or another yt-dlp-supported source.", ephemeral=True)
+                    return await interaction.followup.send("I couldn't read that URL. Try a public song URL from YouTube Music, SoundCloud, Bandcamp or another supported source. Song results must be 15 minutes or shorter.", ephemeral=True)
                 await self.enqueue_tracks(interaction, selected[:1], already_deferred=True)
                 return
             tracks = await asyncio.wait_for(self.search_tracks(song), timeout=35)

@@ -172,3 +172,9 @@ This update is based on the latest expanded-games v1.03 project.
 - Playback errors are retained in the panel for diagnosis.
 
 Live playback still requires a deployment test on the actual Render service and Discord voice channel.
+
+
+## Song Search Repair
+- Search uses YouTube Music Songs results instead of broad YouTube video search, plus SoundCloud fallback.
+- Search and playlist entries longer than 15 minutes (or with unknown duration) are filtered out to avoid movies, compilations and long videos.
+- YouTube sign-in/anti-bot failures now show a clear explanation and suggest another supported source; the bot does not attempt to bypass YouTube authentication.
