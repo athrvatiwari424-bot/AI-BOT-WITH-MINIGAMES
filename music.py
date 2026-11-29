@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import shlex
 import shutil
 import time
 import uuid
@@ -42,7 +43,7 @@ PLAYLIST_OPTIONS = {
 FFMPEG_RECONNECT = "-reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5"
 MAX_QUEUE = 100
 MAX_SEARCH_RESULTS = 10
-AUTOCOMPLETE_TIMEOUT = 2.35
+AUTOCOMPLETE_TIMEOUT = 2.65
 AUTOCOMPLETE_CACHE_SECONDS = 600
 MAX_PLAYLIST_TRACKS = 50
 MAX_TRACK_DURATION_SECONDS = 15 * 60  # Reject long-form videos/movies from song search
@@ -84,6 +85,9 @@ def _metadata_track(info: dict[str, Any]) -> dict[str, Any] | None:
         "duration_str": _duration(info.get("duration")),
         "duration": info.get("duration"),
         "requester": None,
+        # Some extractors require the same HTTP headers used during extraction
+        # when FFmpeg opens the signed media URL (notably User-Agent/Referer).
+        "http_headers": dict(info.get("http_headers") or {}),
     }
 
 
@@ -92,6 +96,41 @@ def _is_playlist_url(query: str) -> bool:
     host = (parsed.hostname or "").lower()
     is_youtube = host == "youtu.be" or host.endswith("youtube.com") or host.endswith("youtube-nocookie.com")
     return parsed.scheme in {"http", "https"} and is_youtube and bool(parse_qs(parsed.query).get("list"))
+
+
+class AudioProbeSource(discord.AudioSource):
+    """Count real PCM frames leaving FFmpeg and expose silence/failure in logs."""
+    def __init__(self, source: discord.AudioSource, guild_id: int, title: str):
+        self.source = source
+        self.guild_id = guild_id
+        self.title = title
+        self.frames = 0
+        self.bytes_read = 0
+        self.non_silent_frames = 0
+
+    def read(self) -> bytes:
+        data = self.source.read()
+        if data:
+            self.frames += 1
+            self.bytes_read += len(data)
+            if any(data):
+                self.non_silent_frames += 1
+            if self.frames == 1:
+                log.warning("Music: first PCM frame guild=%s bytes=%s nonzero=%s title=%r",
+                            self.guild_id, len(data), bool(any(data)), self.title)
+        return data
+
+    def is_opus(self) -> bool:
+        return self.source.is_opus()
+
+    def cleanup(self) -> None:
+        try:
+            self.source.cleanup()
+        finally:
+            log.warning(
+                "Music: audio source ended guild=%s title=%r frames=%s bytes=%s non_silent_frames=%s",
+                self.guild_id, self.title, self.frames, self.bytes_read, self.non_silent_frames,
+            )
 
 
 class MusicSearchView(discord.ui.View):
@@ -395,6 +434,8 @@ class MusicCog(commands.Cog):
                     float(f.get("abr") or f.get("tbr") or 0),
                 ), reverse=True)
                 stream_url = playable[0].get("url")
+                if playable[0].get("http_headers"):
+                    track["http_headers"] = dict(playable[0]["http_headers"])
         if not stream_url:
             log.error(
                 "yt-dlp returned no playable audio URL for %s (extractor=%s, formats=%s)",
@@ -425,9 +466,10 @@ class MusicCog(commands.Cog):
             if not entry:
                 continue
             duration = entry.get("duration")
-            # Search results are song-only: skip unknown-length videos and
-            # long-form uploads such as films, compilations and livestreams.
-            if duration is None or float(duration) <= 0 or float(duration) > MAX_TRACK_DURATION_SECONDS:
+            # Flat search entries often omit duration. Keep them in search;
+            # the selected result is fully resolved and duration-checked before
+            # it can enter playback. Known long-form videos are filtered here.
+            if duration is not None and (float(duration) <= 0 or float(duration) > MAX_TRACK_DURATION_SECONDS):
                 continue
             track = _metadata_track(entry)
             if track:
@@ -622,12 +664,24 @@ class MusicCog(commands.Cog):
         if not shutil.which("ffmpeg"):
             raise RuntimeError("FFmpeg executable is missing")
         before = FFMPEG_RECONNECT
+        headers = track.get("http_headers") or {}
+        if headers:
+            # FFmpeg's HTTP protocol expects CRLF-delimited headers. Quote the
+            # complete value so spaces and punctuation survive argument parsing.
+            header_blob = "".join(f"{key}: {value}\r\n" for key, value in headers.items())
+            before += f" -headers {shlex.quote(header_blob)}"
         if seek_seconds > 0:
             before = f"-ss {seek_seconds:.2f} {before}"
-        log.warning("Music: creating FFmpeg source guild=%s title=%r stream_host=%s seek=%.1f", guild.id, track.get("title"), urlparse(track["stream_url"]).hostname, seek_seconds)
-        source = discord.PCMVolumeTransformer(
-            discord.FFmpegPCMAudio(track["stream_url"], before_options=before, options="-loglevel warning -vn"),
-            volume=state["volume"],
+        log.warning("Music: creating FFmpeg source guild=%s title=%r stream_host=%s headers=%s seek=%.1f", guild.id, track.get("title"), urlparse(track["stream_url"]).hostname, sorted(headers.keys()), seek_seconds)
+        pcm_source = discord.FFmpegPCMAudio(
+            track["stream_url"],
+            before_options=before,
+            options="-loglevel warning -vn -ac 2 -ar 48000",
+        )
+        source = AudioProbeSource(
+            discord.PCMVolumeTransformer(pcm_source, volume=state["volume"]),
+            guild.id,
+            str(track.get("title") or "Unknown track"),
         )
         vc = guild.voice_client
         if not vc or not vc.is_connected():
@@ -799,7 +853,8 @@ class MusicCog(commands.Cog):
         try:
             tracks = await asyncio.wait_for(self.search_tracks(query), timeout=AUTOCOMPLETE_TIMEOUT)
         except Exception as error:
-            log.info("Autocomplete providers unavailable for %r: %s", query, error)
+            log.warning("Music: autocomplete search failed query=%r error_type=%s error=%r",
+                        query, type(error).__name__, error)
             tracks = []
 
         for track in tracks[:24]:
@@ -815,6 +870,46 @@ class MusicCog(commands.Cog):
         token = self._cache_autocomplete_query(query)
         choices.append(app_commands.Choice(name=f"Search all sources for: {query}"[:100], value=f"liebe-search:{token}"))
         return choices[:25]
+
+    @app_commands.guild_only()
+    @app_commands.command(name="music-test", description="Play a short test tone to check Discord voice audio.")
+    async def music_test(self, interaction: discord.Interaction):
+        """Isolate Discord voice transport from YouTube/SoundCloud extraction."""
+        if not interaction.guild or not self.get_user_voice_channel(interaction):
+            return await interaction.response.send_message("Join a voice channel first.", ephemeral=True)
+        voice_error = self.voice_stack_error()
+        if voice_error:
+            return await interaction.response.send_message(f"Voice system unavailable: {voice_error}", ephemeral=True)
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        vc = await self._ensure_voice(interaction)
+        if not vc:
+            return
+        if vc.is_playing() or vc.is_paused():
+            return await interaction.followup.send("Stop the current track before running the voice test.", ephemeral=True)
+        try:
+            # FFmpeg generates a harmless local tone. No external provider or URL
+            # is involved, so this tests Discord voice + FFmpeg + Opus only.
+            raw = discord.FFmpegPCMAudio(
+                "sine=frequency=440:duration=5",
+                before_options="-f lavfi",
+                options="-vn -ac 2 -ar 48000",
+            )
+            source = AudioProbeSource(discord.PCMVolumeTransformer(raw, volume=0.35),
+                                      interaction.guild.id, "local voice test tone")
+            def finished(error: Exception | None):
+                if error:
+                    log.exception("Music: local voice test failed guild=%s: %s", interaction.guild_id, error)
+                else:
+                    log.warning("Music: local voice test completed guild=%s", interaction.guild_id)
+            vc.play(source, after=finished)
+            log.warning("Music: local voice test started guild=%s channel=%s", interaction.guild.id, vc.channel.id if vc.channel else None)
+            await interaction.followup.send(
+                "🔊 Playing a 5-second test tone. If you hear it, Discord voice is working and the remaining problem is the music source. If you hear nothing, check the voice transport, server mute, permissions and Render audio logs.",
+                ephemeral=True,
+            )
+        except Exception as error:
+            log.exception("Music: could not start local voice test guild=%s", interaction.guild_id)
+            await interaction.followup.send(f"Voice test could not start: `{type(error).__name__}: {error}`", ephemeral=True)
 
     @app_commands.guild_only()
     @app_commands.command(name="joinmusic", description="Join your current voice channel if it is not already busy elsewhere.")

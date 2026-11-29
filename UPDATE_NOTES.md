@@ -178,3 +178,10 @@ Live playback still requires a deployment test on the actual Render service and 
 - Search uses YouTube Music Songs results instead of broad YouTube video search, plus SoundCloud fallback.
 - Search and playlist entries longer than 15 minutes (or with unknown duration) are filtered out to avoid movies, compilations and long videos.
 - YouTube sign-in/anti-bot failures now show a clear explanation and suggest another supported source; the bot does not attempt to bypass YouTube authentication.
+
+## Music reliability hotfix (2026-11-29)
+- Added forwarding of extractor-provided HTTP headers to FFmpeg so signed media streams that require User-Agent/Referer headers can be read.
+- Added PCM frame diagnostics to Render logs, including first-frame and non-silent-frame counts.
+- Added `/music-test`, a short locally generated tone that isolates Discord voice transport from remote music providers.
+- Search now keeps flat search results whose duration metadata is omitted; the selected result is still fully resolved and rejected if longer than 15 minutes.
+- Improved autocomplete failure logging so the exception type and representation are visible.

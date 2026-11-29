@@ -52,3 +52,9 @@ Use the **Docker** runtime on Render so the included Dockerfile is used. It inst
 
 
 Music search note: results are sourced from YouTube Music Songs and SoundCloud, and long/unknown-duration results are filtered (15-minute maximum). YouTube may still block server-side playback with an authentication/anti-bot challenge; use an available SoundCloud or other supported public source in that case.
+
+## Music voice diagnostics
+After deploying the music reliability hotfix, run `/music-test` while in a voice channel. It plays a short locally generated tone and does not use YouTube or SoundCloud.
+- If the tone is audible, Discord voice/FFmpeg/Opus transport works; investigate the selected track's provider or stream URL.
+- If the tone is silent, inspect Render logs for `Music: first PCM frame`, `audio source ended`, and `local voice test` entries. Check Connect/Speak permissions and server mute/deafen state.
+The music player now forwards extractor HTTP headers to FFmpeg and logs whether non-silent PCM frames were actually produced.
