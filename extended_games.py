@@ -75,6 +75,9 @@ class SoloGameView(discord.ui.View):
         if self.done:
             await interaction.response.send_message("This round has already ended.", ephemeral=True)
             return False
+        if self.game == "Memory Match" and self.data.get("resolving"):
+            await interaction.response.send_message("Wait for the two cards to turn back over.", ephemeral=True)
+            return False
         return True
     def _add_answer(self, label="Submit answer", placeholder="Type your answer"):
         b = discord.ui.Button(label=label, style=discord.ButtonStyle.primary, emoji="✍️")
@@ -219,12 +222,17 @@ class SoloGameView(discord.ui.View):
         if g=="Chess": return await self._chess_move(interaction,a)
         if g=="Checkers": return await self._checkers_move(interaction,a)
         await interaction.response.send_message("That answer does not apply to this game.",ephemeral=True)
-    async def finish(self, interaction, won, detail):
+    async def finish(self, interaction, won, detail, result=None):
+        if self.done:
+            return await interaction.response.send_message("This round has already ended.", ephemeral=True)
         self.done=True
         for x in self.children: x.disabled=True
-        unlocked=await _record(interaction.guild_id,interaction.user.id,self.game,"win" if won else "loss") if interaction.guild_id else []
+        outcome = result or ("win" if won else "loss")
+        unlocked=await _record(interaction.guild_id,interaction.user.id,self.game,outcome) if interaction.guild_id else []
         extra="\n🏅 Achievement unlocked!" if unlocked else ""
-        await interaction.response.edit_message(embed=discord.Embed(title=f"{'🏆 Victory' if won else '🎮 Round complete'} · {self.game}",description=detail+extra,color=discord.Color.green() if won else discord.Color.gold()),view=self)
+        title = "🤝 Draw" if outcome == "draw" else ("🏆 Victory" if won else "🎮 Round complete")
+        color = discord.Color.gold() if outcome == "draw" or not won else discord.Color.green()
+        await interaction.response.edit_message(embed=discord.Embed(title=f"{title} · {self.game}",description=detail+extra,color=color),view=self)
     def _spawn(self):
         b=self.data["board"]; empty=[(r,c) for r in range(4) for c in range(4) if b[r][c]==0]
         if empty:
@@ -232,6 +240,7 @@ class SoloGameView(discord.ui.View):
     def _board2048(self): return "\n".join(" | ".join(str(x or "·").rjust(4) for x in row) for row in self.data["board"])
     async def move_2048(self,i,direction):
         b=self.data["board"]
+        before = [row[:] for row in b]
         for r in range(4):
             line=b[r][:] if direction in ("left","right") else [b[x][r] for x in range(4)]
             if direction in ("right","down"): line.reverse()
@@ -244,8 +253,15 @@ class SoloGameView(discord.ui.View):
             if direction in ("left","right"): b[r]=out
             else:
                 for x in range(4): b[x][r]=out[x]
+        if b == before:
+            return await i.response.send_message("That direction cannot move any tiles. Try another direction.", ephemeral=True)
         self._spawn()
         if any(v>=2048 for row in b for v in row): return await self.finish(i,True,"You reached 2048!")
+        has_moves = any(b[r][c] == 0 for r in range(4) for c in range(4)) or any(
+            b[r][c] == b[r+1][c] for r in range(3) for c in range(4)
+        ) or any(b[r][c] == b[r][c+1] for r in range(4) for c in range(3))
+        if not has_moves:
+            return await self.finish(i,False,"No moves remain. Start a new 2048 board!")
         await i.response.edit_message(embed=self.embed(),view=self)
     async def reveal_mine(self,i,idx):
         d=self.data
@@ -268,9 +284,11 @@ class SoloGameView(discord.ui.View):
             d["matched"].update((first,idx)); self.children[first].disabled=True; self.children[idx].disabled=True
             if len(d["matched"])==12: return await self.finish(i,True,"All six pairs matched!")
         else:
+            d["resolving"] = True
             await i.response.edit_message(embed=discord.Embed(title="🧠 Memory Match",description=f"No match. Pairs found: **{len(d['matched'])//2}/6**",color=discord.Color.blurple()),view=self)
             await asyncio.sleep(0.9)
             self.children[first].label="❔"; self.children[idx].label="❔"; d["shown"].difference_update((first,idx))
+            d["resolving"] = False
             try: await i.message.edit(view=self)
             except discord.HTTPException: pass
             return
@@ -292,7 +310,8 @@ class SoloGameView(discord.ui.View):
             p, dealer=self._total(d["player"]),self._total(d["dealer"])
             win=p<=21 and (dealer>21 or p>dealer)
             draw=p==dealer
-            return await self.finish(i,win,"Push." if draw else f"You: **{p}** · Dealer: **{dealer}**. {'You win!' if win else 'Dealer wins.'}")
+            detail = "Push. Your bet would be returned." if draw else f"You: **{p}** · Dealer: **{dealer}**. {'You win!' if win else 'Dealer wins.'}"
+            return await self.finish(i,win,detail,result="draw" if draw else None)
         if self._total(d["player"])>21: return await self.finish(i,False,f"Bust! Your total was {self._total(d['player'])}.")
         await i.response.edit_message(embed=self.embed(),view=self)
     async def battleship_shot(self,i,idx):
@@ -425,6 +444,11 @@ class GameSelectView(discord.ui.View):
         back=discord.ui.Button(label="Back to categories",style=discord.ButtonStyle.secondary)
         async def cb(i): await i.response.edit_message(embed=discord.Embed(title="🎮 Liebe · More Games",description="Choose a category.",color=discord.Color.blurple()),view=MoreGamesView(i.user))
         back.callback=cb; self.add_item(back)
+    async def interaction_check(self, interaction: discord.Interaction):
+        if interaction.user.id != self.owner.id:
+            await interaction.response.send_message("This is someone else's game menu. Open `/moregames` to play your own.", ephemeral=True)
+            return False
+        return True
 class GameSelect(discord.ui.Select):
     def __init__(self, category): super().__init__(placeholder="Select a game",options=[discord.SelectOption(label=g) for g in CATALOG[category]])
     async def callback(self,i):
@@ -463,7 +487,21 @@ class TriviaDuelView(discord.ui.View):
         self.answers = {}
         self.scores = {challenger.id: 0, opponent.id: 0}
         self.finished = False
+        self.answer_lock = asyncio.Lock()
+        self.message = None
         self._build_buttons()
+
+    async def on_timeout(self):
+        if self.finished:
+            return
+        self.finished = True
+        for child in self.children:
+            child.disabled = True
+        if self.message:
+            try:
+                await self.message.edit(content="Trivia Duel ended because the players ran out of time.", view=self)
+            except discord.HTTPException:
+                pass
 
     async def interaction_check(self, interaction: discord.Interaction):
         if interaction.user.id not in self.scores:
@@ -477,38 +515,44 @@ class TriviaDuelView(discord.ui.View):
     def _build_buttons(self):
         self.clear_items()
         question, options, _ = self.questions[self.index]
+        round_token = self.index
         for idx, option in enumerate(options):
             button = discord.ui.Button(label=option[:80], style=discord.ButtonStyle.primary, row=idx // 2)
-            async def callback(interaction, choice=idx):
-                if interaction.user.id in self.answers:
-                    return await interaction.response.send_message("Your answer for this round is already locked.", ephemeral=True)
-                self.answers[interaction.user.id] = choice
-                if len(self.answers) == 2:
-                    correct = self.questions[self.index][2]
-                    for user_id, answer in self.answers.items():
-                        if answer == correct:
-                            self.scores[user_id] += 1
-                    self.index += 1
-                    self.answers = {}
-                    if self.index >= len(self.questions):
-                        self.finished = True
-                        a, b = self.players
-                        sa, sb = self.scores[a.id], self.scores[b.id]
-                        if sa == sb:
-                            await _record(self.guild_id, a.id, "Trivia Duel", "draw")
-                            await _record(self.guild_id, b.id, "Trivia Duel", "draw")
-                            result = f"It's a draw! **{sa} - {sb}**"
-                        else:
-                            winner, loser = (a, b) if sa > sb else (b, a)
-                            await _record(self.guild_id, winner.id, "Trivia Duel", "win")
-                            await _record(self.guild_id, loser.id, "Trivia Duel", "loss")
-                            result = f"🏆 {winner.mention} wins **{sa} - {sb}**!"
-                        for child in self.children:
-                            child.disabled = True
-                        return await interaction.response.edit_message(embed=discord.Embed(title="🏁 Trivia Duel · Finished", description=result, color=discord.Color.green()), view=self)
-                    self._build_buttons()
-                    return await interaction.response.edit_message(embed=self.embed(), view=self)
-                await interaction.response.edit_message(embed=self.embed(), view=self)
+            async def callback(interaction, choice=idx, expected_round=round_token):
+                async with self.answer_lock:
+                    if self.finished:
+                        return await interaction.response.send_message("This duel has ended.", ephemeral=True)
+                    if expected_round != self.index:
+                        return await interaction.response.send_message("That question has already passed. Use the current question's buttons.", ephemeral=True)
+                    if interaction.user.id in self.answers:
+                        return await interaction.response.send_message("Your answer for this round is already locked.", ephemeral=True)
+                    self.answers[interaction.user.id] = choice
+                    if len(self.answers) == 2:
+                        correct = self.questions[self.index][2]
+                        for user_id, answer in self.answers.items():
+                            if answer == correct:
+                                self.scores[user_id] += 1
+                        self.index += 1
+                        self.answers = {}
+                        if self.index >= len(self.questions):
+                            self.finished = True
+                            a, b = self.players
+                            sa, sb = self.scores[a.id], self.scores[b.id]
+                            if sa == sb:
+                                await _record(self.guild_id, a.id, "Trivia Duel", "draw")
+                                await _record(self.guild_id, b.id, "Trivia Duel", "draw")
+                                result = f"It's a draw! **{sa} - {sb}**"
+                            else:
+                                winner, loser = (a, b) if sa > sb else (b, a)
+                                await _record(self.guild_id, winner.id, "Trivia Duel", "win")
+                                await _record(self.guild_id, loser.id, "Trivia Duel", "loss")
+                                result = f"🏆 {winner.mention} wins **{sa} - {sb}**!"
+                            for child in self.children:
+                                child.disabled = True
+                            return await interaction.response.edit_message(embed=discord.Embed(title="🏁 Trivia Duel · Finished", description=result, color=discord.Color.green()), view=self)
+                        self._build_buttons()
+                        return await interaction.response.edit_message(embed=self.embed(), view=self)
+                    await interaction.response.edit_message(embed=self.embed(), view=self)
             button.callback = callback
             self.add_item(button)
 
@@ -532,6 +576,7 @@ class TriviaDuelInviteView(discord.ui.View):
         if interaction.user.id != self.opponent.id:
             return await interaction.response.send_message("Only the invited player can accept.", ephemeral=True)
         view = TriviaDuelView(self.challenger, self.opponent, self.guild_id)
+        view.message = interaction.message
         await interaction.response.edit_message(content=f"{self.challenger.mention} vs {self.opponent.mention}", embed=view.embed(), view=view)
 
     @discord.ui.button(label="Decline", style=discord.ButtonStyle.secondary, emoji="✖️")
@@ -564,6 +609,12 @@ class FriendChallengeSelect(discord.ui.View):
 class MoreGamesView(discord.ui.View):
     def __init__(self,owner):
         super().__init__(timeout=180); self.owner=owner; self.add_item(CategorySelect())
+
+    async def interaction_check(self, interaction: discord.Interaction):
+        if interaction.user.id != self.owner.id:
+            await interaction.response.send_message("This is someone else's game menu. Open `/moregames` to play your own.", ephemeral=True)
+            return False
+        return True
 
     @discord.ui.button(label="Challenge a Friend · Trivia Duel", style=discord.ButtonStyle.success, emoji="⚔️", row=1)
     async def challenge_friend(self, interaction: discord.Interaction, button: discord.ui.Button):

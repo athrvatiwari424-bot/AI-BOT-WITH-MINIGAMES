@@ -4,6 +4,7 @@ import logging
 from aiohttp import web
 import discord
 from discord.ext import commands
+from discord import app_commands
 from database import init_db
 
 logging.basicConfig(level=logging.INFO)
@@ -14,6 +15,43 @@ intents.message_content = True
 intents.members = True
 bot = commands.Bot(command_prefix="!", intents=intents)
 _commands_synced = False
+
+
+@bot.tree.error
+async def on_app_command_error(
+    interaction: discord.Interaction,
+    error: app_commands.AppCommandError,
+):
+    """Return a visible, safe error instead of leaving users with a failed interaction."""
+    original = getattr(error, "original", error)
+    logger.error(
+        "Application command failed: command=%s user=%s guild=%s error=%r",
+        getattr(interaction.command, "qualified_name", "unknown"),
+        interaction.user.id,
+        interaction.guild_id,
+        original,
+        exc_info=(type(original), original, original.__traceback__),
+    )
+
+    if isinstance(error, app_commands.MissingPermissions):
+        missing = ", ".join(permission.replace("_", " ").title() for permission in error.missing_permissions)
+        message = f"You need these Discord permissions: **{missing}**."
+    elif isinstance(error, app_commands.CommandOnCooldown):
+        message = f"Please wait **{error.retry_after:.1f}s** before trying again."
+    elif isinstance(error, app_commands.NoPrivateMessage):
+        message = "This command can only be used inside a server."
+    elif isinstance(error, app_commands.CheckFailure):
+        message = "You do not have permission to use this command, or this command is unavailable in this context."
+    else:
+        message = "Liebe hit an unexpected error while running that command. The error has been logged."
+
+    try:
+        if interaction.response.is_done():
+            await interaction.followup.send(message, ephemeral=True)
+        else:
+            await interaction.response.send_message(message, ephemeral=True)
+    except discord.HTTPException:
+        logger.exception("Could not send application-command error response")
 
 
 @bot.event

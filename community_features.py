@@ -1,10 +1,14 @@
 """Community utilities for Liebe: polls, reaction roles, invites, birthdays and help."""
 import re
+import logging
+from datetime import timedelta
+
 import aiosqlite
 import discord
 from discord import app_commands
 from discord.ext import commands
 
+logger = logging.getLogger("community_features")
 DB = "bot_data.db"
 BOT_OWNER_ID = 1170682591414861896
 STAFF_PERMS = ("administrator", "manage_guild", "manage_messages", "manage_roles", "manage_channels", "moderate_members", "kick_members", "ban_members")
@@ -131,14 +135,14 @@ class CommunityFeatures(commands.Cog):
     async def help_command(self, interaction: discord.Interaction):
         row = await self._setting(interaction.guild_id) if interaction.guild_id else None
         rules = row[2] if row and row[2] else "Server rules have not been configured yet."
-        embed = discord.Embed(title="Liebe | Member Help", description="**Member commands**\n`/poll` create a poll\n`/birthday` save your birthday\n`/birthdays` view this month's birthdays\n`/invites` view your invite count\n`/leaderboard` view invite rankings\n`/games` open the game center\n`/moregames` browse all games\n`/profile [member]` view game stats\n`/achievements [member]` view achievements\n`/serverstats` view server game activity\n\n**Server rules**\n" + rules[:3000], color=discord.Color.blurple())
+        embed = discord.Embed(title="Liebe | Member Help", description="**Member commands**\n`/poll` create a native poll\n`/birthday` save your birthday\n`/birthdays` view this month's birthdays\n`/invites` view your invite count\n`/leaderboard` view invite rankings\n`/ask` ask Liebe AI (user install supported)\n`/games` open the game center\n`/moregames` browse all games\n`/profile [member]` view game stats\n`/achievements [member]` view achievements\n`/serverstats` view server game activity\n\n**Server rules**\n" + rules[:3000], color=discord.Color.blurple())
         await interaction.response.send_message(embed=embed)
 
     @app_commands.guild_only()
     @app_commands.command(name="staffhelp", description="Show staff-only commands")
     @staff_only()
     async def staffhelp(self, interaction: discord.Interaction):
-        embed = discord.Embed(title="Liebe | Staff Help", description="**Moderation**\n`/punishment`, `/ban`, `/kick`, `/timeout`, `/purge`, `/bans`\n\n**Server setup**\n`/echo`, `/message-log`, `/mod-log`, `/bot-log`, `/bot-update-log`, `/ticket-setup`, `/ticket-edit`, `/template-create`, `/template-copy`, `/reactionrole`, `/welcomesetup`, `/invitesetup`, `/setrules`, `/rolecolor`\n\nUse conversational commands such as `warn @member reason` where enabled. Every action still checks Discord permissions and hierarchy.", color=discord.Color.dark_teal())
+        embed = discord.Embed(title="Liebe | Staff Help", description="**Moderation**\n`/punishment`, `/ban`, `/kick`, `/timeout`, `/purge`, `/bans`\n\n**Server setup**\n`/echo` (Manage Messages or Administrator), `/message-log`, `/mod-log`, `/bot-log`, `/bot-update-log`, `/ticket-setup`, `/ticket-edit`, `/template-create`, `/template-copy`, `/reactionrole`, `/welcomesetup`, `/invitesetup`, `/setrules`, `/rolecolor`\n\nUse conversational commands such as `warn @member reason` where enabled. Every action still checks Discord permissions and hierarchy.", color=discord.Color.dark_teal())
         await interaction.response.send_message(embed=embed, ephemeral=True)
 
     @app_commands.guild_only()
@@ -149,30 +153,89 @@ class CommunityFeatures(commands.Cog):
         await self._save_setting(interaction.guild_id, "rules", text)
         await interaction.response.send_message("✅ Member rules updated.", ephemeral=True)
 
-    @app_commands.guild_only()
-    @app_commands.command(name="echo", description="Send a normal message or embed as Liebe")
-    @app_commands.choices(format=[app_commands.Choice(name="Normal message", value="message"), app_commands.Choice(name="Embed", value="embed")])
-    @staff_only()
-    async def echo(self, interaction: discord.Interaction, message: app_commands.Range[str, 1, 1800], format: str, channel: discord.TextChannel | None = None):
-        target = channel or interaction.channel
-        if not isinstance(target, discord.TextChannel) or not target.permissions_for(interaction.guild.me).send_messages:
-            return await interaction.response.send_message("I cannot send messages in that channel.", ephemeral=True)
-        if format == "embed":
-            await target.send(embed=discord.Embed(description=message, color=discord.Color.blurple()), allowed_mentions=discord.AllowedMentions.none())
-        else:
-            await target.send(message, allowed_mentions=discord.AllowedMentions.none())
-        await interaction.response.send_message(f"Announcement posted in {target.mention}.", ephemeral=True)
+    @app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
+    @app_commands.allowed_installs(guilds=True, users=True)
+    @app_commands.command(name="echo", description="Post a message as Liebe. Works with user-installed Liebe.")
+    @app_commands.choices(format=[
+        app_commands.Choice(name="Normal message", value="message"),
+        app_commands.Choice(name="Embed", value="embed"),
+    ])
+    async def echo(
+        self,
+        interaction: discord.Interaction,
+        message: app_commands.Range[str, 1, 1800],
+        format: str,
+    ):
+        # User-installed commands cannot use the bot's guild membership or
+        # channel.send(). The interaction response posts directly as the app.
+        if interaction.guild_id is not None:
+            permissions = interaction.permissions
+            if not (permissions.administrator or permissions.manage_messages):
+                return await interaction.response.send_message(
+                    "You need **Manage Messages** or **Administrator** permission to use `/echo` in a server.",
+                    ephemeral=True,
+                )
 
-    @app_commands.guild_only()
-    @app_commands.command(name="poll", description="Create a yes/no poll")
+        safe_message = message.strip()
+        if not safe_message:
+            return await interaction.response.send_message("Enter a message to post.", ephemeral=True)
+
+        try:
+            if format == "embed":
+                embed = discord.Embed(description=safe_message, color=discord.Color.blurple())
+                await interaction.response.send_message(
+                    embed=embed,
+                    allowed_mentions=discord.AllowedMentions.none(),
+                )
+            else:
+                await interaction.response.send_message(
+                    safe_message,
+                    allowed_mentions=discord.AllowedMentions.none(),
+                )
+        except discord.Forbidden:
+            if not interaction.response.is_done():
+                await interaction.response.send_message(
+                    "Discord did not allow Liebe to post here. Check the app's channel permissions.",
+                    ephemeral=True,
+                )
+        except discord.HTTPException:
+            if not interaction.response.is_done():
+                await interaction.response.send_message(
+                    "Discord could not post that message. Try again.",
+                    ephemeral=True,
+                )
+
+    @app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
+    @app_commands.allowed_installs(guilds=True, users=True)
+    @app_commands.command(name="poll", description="Create a native yes/no Discord poll.")
     async def poll(self, interaction: discord.Interaction, question: app_commands.Range[str, 1, 240]):
-        embed = discord.Embed(title="📊 Community Poll", description=question, color=discord.Color.blurple())
-        embed.set_footer(text=f"Poll by {interaction.user.display_name}")
-        await interaction.response.send_message(embed=embed)
-        msg = await interaction.original_response()
-        for emoji in ("👍", "👎"):
-            try: await msg.add_reaction(emoji)
-            except discord.HTTPException: pass
+        # Native polls are sent through the interaction webhook, so the bot
+        # does not need to be a member of the server for user-installed use.
+        poll = discord.Poll(
+            question=question.strip(),
+            duration=timedelta(hours=24),
+            multiple=False,
+        )
+        poll.add_answer(text="Yes", emoji="👍")
+        poll.add_answer(text="No", emoji="👎")
+        try:
+            await interaction.response.send_message(
+                poll=poll,
+                allowed_mentions=discord.AllowedMentions.none(),
+            )
+        except discord.Forbidden:
+            if not interaction.response.is_done():
+                await interaction.response.send_message(
+                    "Discord blocked this poll. The app needs permission to send polls in this channel.",
+                    ephemeral=True,
+                )
+        except (discord.HTTPException, ValueError) as error:
+            logger.exception("Poll creation failed for interaction %s", interaction.id)
+            if not interaction.response.is_done():
+                await interaction.response.send_message(
+                    "I couldn't create that poll. Check that polls are enabled and try again.",
+                    ephemeral=True,
+                )
 
     @app_commands.guild_only()
     @app_commands.command(name="reactionrole", description="Create a reaction-role panel")
@@ -288,7 +351,7 @@ class CommunityFeatures(commands.Cog):
         if re.match(r"^help$", raw, re.I):
             row = await self._setting(message.guild.id)
             rules = row[2] if row and row[2] else "Server rules have not been configured yet."
-            embed = discord.Embed(title="Liebe | Member Help", description="`poll <question>` · `/poll`\n`birthday <month> <day>` · `/birthday`\n`birthdays` · `/birthdays`\n`invites` · `/invites`\n`leaderboard` · `/leaderboard`\n`/games`, `/moregames` · game menus\n`/profile`, `/achievements`, `/serverstats` · game stats\n\n**Server Rules**\n" + rules[:2500], color=discord.Color.blurple())
+            embed = discord.Embed(title="Liebe | Member Help", description="`poll <question>` · `/poll` (native Discord poll)\n`/ask` · ask Liebe AI (user install supported)\n`birthday <month> <day>` · `/birthday`\n`birthdays` · `/birthdays`\n`invites` · `/invites`\n`leaderboard` · `/leaderboard`\n`/games`, `/moregames` · game menus\n`/profile`, `/achievements`, `/serverstats` · game stats\n\n**Server Rules**\n" + rules[:2500], color=discord.Color.blurple())
             await message.reply(embed=embed, mention_author=False, allowed_mentions=discord.AllowedMentions.none()); return
         if re.fullmatch(r"birthdays", raw, re.I):
             from datetime import datetime
