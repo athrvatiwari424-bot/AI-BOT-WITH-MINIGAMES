@@ -4,7 +4,7 @@ This update adds supported Discord user-install command contexts while preservin
 
 ## Commands that can work without inviting Liebe to each server
 
-- `/ask` - asks Liebe AI and returns a private response to the user.
+- `/ask` - asks Liebe AI and returns a public response where allowed, and automatically uses a private response in servers where Liebe is not installed.
 - `/echo` - posts a message or embed as Liebe in the current context. In a server, the invoking user must have **Manage Messages** or **Administrator**.
 - `/poll` - creates a native Discord yes/no poll in the current context. Discord must allow the app to send polls in that channel.
 
@@ -38,3 +38,8 @@ The update changes:
 ## Important
 
 A command showing up in Discord does not mean every command can run without the bot being in the server. Only the three commands listed above are designed for user-install use in this update. The rest continue to use guild resources and bot permissions.
+
+
+## External server response handling
+
+`/ask` now detects when Liebe is being used as a user-installed app in a server where the bot is not a guild member. In that case it automatically defers and responds ephemerally, so it remains usable when the server disables public Use External Apps responses. In servers where Liebe is installed, `/ask` remains public by default; setting `private=True` always makes the response private.

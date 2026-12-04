@@ -185,12 +185,20 @@ class CommunityFeatures(commands.Cog):
                 embed = discord.Embed(description=safe_message, color=discord.Color.blurple())
                 await interaction.response.send_message(
                     embed=embed,
-                    allowed_mentions=discord.AllowedMentions.none(),
+                    # Allow explicit user pings only. Never allow @everyone,
+                    # @here, or role-wide pings from echo content.
+                    allowed_mentions=discord.AllowedMentions(
+                        users=True, roles=False, everyone=False, replied_user=False
+                    ),
                 )
             else:
                 await interaction.response.send_message(
                     safe_message,
-                    allowed_mentions=discord.AllowedMentions.none(),
+                    # Allow explicit user pings only. Never allow @everyone,
+                    # @here, or role-wide pings from echo content.
+                    allowed_mentions=discord.AllowedMentions(
+                        users=True, roles=False, everyone=False, replied_user=False
+                    ),
                 )
         except discord.Forbidden:
             if not interaction.response.is_done():

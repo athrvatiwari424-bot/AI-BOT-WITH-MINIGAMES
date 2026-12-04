@@ -185,3 +185,13 @@ Live playback still requires a deployment test on the actual Render service and 
 - Added `/music-test`, a short locally generated tone that isolates Discord voice transport from remote music providers.
 - Search now keeps flat search results whose duration metadata is omitted; the selected result is still fully resolved and rejected if longer than 15 minutes.
 - Improved autocomplete failure logging so the exception type and representation are visible.
+
+
+## External server response handling
+
+`/ask` now detects when Liebe is being used as a user-installed app in a server where the bot is not a guild member. In that case it automatically defers and responds ephemerally, so it remains usable when the server disables public Use External Apps responses. In servers where Liebe is installed, `/ask` remains public by default; setting `private=True` always makes the response private.
+
+
+## Roast-style AI and Echo mention fix
+- AI chat and `/ask` now handle requests for playful roasts with harmless, non-sensitive humour. Sexual orientation and other sensitive traits are not used as insults or punchlines.
+- `/echo` now allows explicit user mentions to notify the mentioned member. Role mentions, `@everyone`, and `@here` remain disabled to prevent mass pings.

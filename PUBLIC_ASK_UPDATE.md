@@ -11,3 +11,8 @@ Replace the existing project files with this ZIP's contents and redeploy. Discor
 
 ## Verification
 All project Python files passed `py_compile`. A live Discord/Gemini request was not run in this environment.
+
+
+## External server response handling
+
+`/ask` now detects when Liebe is being used as a user-installed app in a server where the bot is not a guild member. In that case it automatically defers and responds ephemerally, so it remains usable when the server disables public Use External Apps responses. In servers where Liebe is installed, `/ask` remains public by default; setting `private=True` always makes the response private.
