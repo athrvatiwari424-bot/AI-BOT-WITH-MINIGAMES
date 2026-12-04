@@ -437,7 +437,21 @@ class CommunityFeatures(commands.Cog):
         if raw.lower().startswith("echo "):
             if not is_staff(message.author): return await message.reply("Staff only.", mention_author=False)
             text = raw[5:].strip()
-            if text: await message.channel.send(text[:1800], allowed_mentions=discord.AllowedMentions.none())
+            if not text:
+                return await message.reply("Usage: `echo your message here`.", mention_author=False)
+            # Text-trigger echo can remove its own command message, leaving only
+            # Liebe's clean post. Slash-command invocation banners are controlled
+            # by Discord and cannot be deleted by bots.
+            try:
+                await message.delete()
+            except (discord.Forbidden, discord.HTTPException):
+                logger.debug("Could not delete echo trigger message in channel %s", message.channel.id)
+            await message.channel.send(
+                text[:1800],
+                allowed_mentions=discord.AllowedMentions(
+                    users=True, roles=False, everyone=False, replied_user=False
+                ),
+            )
             return
         if raw.lower().startswith("birthday "):
             m = re.fullmatch(r"birthday\s+(\d{1,2})\s+(\d{1,2})", raw, re.I)

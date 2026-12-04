@@ -265,20 +265,12 @@ class AIChatCog(commands.Cog):
     ):
         """Standalone AI command.
 
-        Replies are public by default when Liebe is installed in the server.
-        For user-installed/external-app use in a server where Liebe is not a
-        guild member, force an ephemeral response. Discord may prohibit public
-        external-app responses when the server disables Use External Apps.
+        Replies are public by default. Users can request a private response with
+        private=True. If Discord blocks a public external-app response in a
+        server, fall back to a private response so the command still works.
         """
         user_id = interaction.user.id
-        # A user-installed app can be invoked in servers where its bot user is
-        # not a member. In that case, use a private response so the command
-        # remains usable even when the server blocks public external-app posts.
-        external_server_context = (
-            interaction.guild_id is not None
-            and self.bot.get_guild(interaction.guild_id) is None
-        )
-        response_ephemeral = bool(private or external_server_context)
+        response_ephemeral = bool(private)
         now = time.monotonic()
         cooldown_until = self.cooldowns.get(f"ask:{user_id}", 0)
         if cooldown_until > now:
@@ -295,7 +287,16 @@ class AIChatCog(commands.Cog):
             )
 
         self.cooldowns[f"ask:{user_id}"] = now + 5
-        await interaction.response.defer(ephemeral=response_ephemeral, thinking=True)
+        try:
+            await interaction.response.defer(ephemeral=response_ephemeral, thinking=True)
+        except discord.HTTPException:
+            # Some servers block public messages from user-installed apps.
+            # Retry privately only if Discord has not acknowledged the interaction.
+            if response_ephemeral or interaction.response.is_done():
+                raise
+            logger.info("Public /ask defer was blocked; retrying privately for user %s", user_id)
+            response_ephemeral = True
+            await interaction.response.defer(ephemeral=True, thinking=True)
 
         system_prompt = (
             "You are Liebe, a socially aware, friendly Discord assistant with one consistent personality. "
